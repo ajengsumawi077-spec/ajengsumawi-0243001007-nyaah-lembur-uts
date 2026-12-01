@@ -1,8 +1,7 @@
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:webview_flutter/webview_flutter.dart';
-
 import 'auth/auth_controller.dart';
-import 'screens/login_screen.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -22,7 +21,6 @@ class _MyAppState extends State<MyApp> {
   @override
   void initState() {
     super.initState();
-    // Cek sesi tersimpan: kalau masih valid, langsung masuk tanpa login ulang.
     _auth.restore();
   }
 
@@ -35,7 +33,6 @@ class _MyAppState extends State<MyApp> {
   @override
   Widget build(BuildContext context) {
     const accent = Color(0xFFD3DC27);
-
     return MaterialApp(
       title: 'Nyaah Lembur',
       debugShowCheckedModeBanner: false,
@@ -44,50 +41,13 @@ class _MyAppState extends State<MyApp> {
         scaffoldBackgroundColor: Colors.white,
         useMaterial3: true,
       ),
-      home: ListenableBuilder(
-        listenable: _auth,
-        builder: (context, _) {
-          switch (_auth.status) {
-            case AuthStatus.restoring:
-              return const Scaffold(
-                body: Center(child: CircularProgressIndicator()),
-              );
-            case AuthStatus.signedIn:
-              return NyaahLemburPage(auth: _auth);
-            case AuthStatus.restoreFailed:
-              return Scaffold(
-                body: Center(
-                  child: Padding(
-                    padding: const EdgeInsets.all(24),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(
-                          _auth.message ?? 'Gagal memuat sesi.',
-                          textAlign: TextAlign.center,
-                        ),
-                        const SizedBox(height: 16),
-                        FilledButton(
-                          onPressed: _auth.restore,
-                          child: const Text('Coba lagi'),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              );
-            case AuthStatus.signedOut:
-              return LoginScreen(auth: _auth);
-          }
-        },
-      ),
+      home: NyaahLemburPage(auth: _auth),
     );
   }
 }
 
 class NyaahLemburPage extends StatefulWidget {
   const NyaahLemburPage({super.key, required this.auth});
-
   final AuthController auth;
 
   @override
@@ -99,21 +59,111 @@ class _NyaahLemburPageState extends State<NyaahLemburPage> {
   bool _isLoading = true;
   String? _errorMessage;
 
+  static const _hookScript = r'''(function () {
+  window.__nativeHookInstalled = true;
+  window.__googlePending = false;
+  window.__googleLoginApproved = false;
+
+  function findGoogleButton(target) {
+    var el = target;
+    for (var i = 0; i < 14 && el && el !== document.body; i++) {
+      if (el.getAttribute && el.getAttribute('data-action') === 'google-login') {
+        return el;
+      }
+      if (el.classList && el.classList.contains('google-button')) {
+        return el;
+      }
+      var txt = (el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+      if (/masuk menggunakan google/i.test(txt) && txt.length < 80) {
+        return el;
+      }
+      el = el.parentElement;
+    }
+    return null;
+  }
+
+  function triggerGoogleAuth(e) {
+    var btn = findGoogleButton(e.target);
+    if (!btn) return;
+
+    e.preventDefault();
+    e.stopPropagation();
+    if (typeof e.stopImmediatePropagation === 'function') {
+      e.stopImmediatePropagation();
+    }
+
+    if (!window.__googlePending) {
+      window.__googlePending = true;
+      window.__googleLoginApproved = false;
+      try {
+        if (window.NativeAuth && typeof window.NativeAuth.postMessage === 'function') {
+          window.NativeAuth.postMessage('google_login');
+        } else if (typeof NativeAuth !== 'undefined') {
+          NativeAuth.postMessage('google_login');
+        } else {
+          window.__googlePending = false;
+        }
+      } catch (err) {
+        window.__googlePending = false;
+      }
+    }
+  }
+
+  document.addEventListener('click', triggerGoogleAuth, true);
+
+  if (typeof render === 'function' && !window.__renderWrapped) {
+    window.__renderWrapped = true;
+    var origRender = render;
+    render = function () {
+      if (
+        typeof state !== 'undefined' &&
+        state.screen === 'google-success' &&
+        !window.__googleLoginApproved
+      ) {
+        state.screen = 'auth';
+      }
+      return origRender.apply(this, arguments);
+    };
+  }
+
+  window.__nativeLoginSuccess = function (name, email) {
+    window.__googlePending = false;
+    window.__googleLoginApproved = true;
+    try {
+      if (typeof state !== 'undefined') {
+        if (name) {
+          state.userName = name;
+          state.name = name;
+        }
+        if (email) {
+          state.email = email;
+        }
+        state.screen = 'google-success';
+      }
+      if (typeof render === 'function') {
+        render();
+      }
+    } catch (err) {
+      console.error('nativeLoginSuccess error:', err);
+    }
+  };
+
+  window.__nativeLoginCancel = function () {
+    window.__googlePending = false;
+    window.__googleLoginApproved = false;
+    try {
+      if (typeof state !== 'undefined' && state.screen === 'google-success') {
+        state.screen = 'auth';
+        if (typeof render === 'function') render();
+      }
+    } catch (err) {}
+  };
+})();''';
+
   @override
   void initState() {
     super.initState();
     _initController();
-
-    // Notifikasi berhasil login.
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      final user = widget.auth.user;
-      final name = user?.name ?? user?.email;
-      if (name != null && mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Berhasil login sebagai $name')),
-        );
-      }
-    });
   }
 
   void _initController() {
@@ -121,9 +171,18 @@ class _NyaahLemburPageState extends State<NyaahLemburPage> {
       _controller = WebViewController()
         ..setJavaScriptMode(JavaScriptMode.unrestricted)
         ..setBackgroundColor(Colors.white)
+        ..addJavaScriptChannel(
+          'NativeAuth',
+          onMessageReceived: (msg) {
+            if (msg.message == 'google_login') {
+              _loginWithGoogle();
+            }
+          },
+        )
         ..setNavigationDelegate(
           NavigationDelegate(
             onPageFinished: (_) {
+              _controller.runJavaScript(_hookScript);
               if (mounted) setState(() => _isLoading = false);
             },
             onWebResourceError: (error) {
@@ -136,14 +195,53 @@ class _NyaahLemburPageState extends State<NyaahLemburPage> {
             },
           ),
         );
-
-      // Memuat file HTML hasil konversi Figma yang ada di assets
       _controller.loadFlutterAsset('nyaah-lembur.html');
     } catch (e) {
       setState(() {
         _errorMessage = 'Inisialisasi WebView gagal: $e';
         _isLoading = false;
       });
+    }
+  }
+
+  Future<void> _loginWithGoogle() async {
+    final auth = widget.auth;
+    if (auth.busy) return;
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.showSnackBar(
+      const SnackBar(
+        content: Text('Membuka login Google...'),
+        duration: Duration(seconds: 1),
+      ),
+    );
+
+    await auth.signInWithGoogle();
+    if (!mounted) return;
+
+    final ok = auth.status == AuthStatus.signedIn && auth.message == null;
+    if (ok) {
+      final name = auth.user?.name ?? '';
+      final email = auth.user?.email ?? '';
+      final label = name.isNotEmpty ? name : email;
+
+      messenger.showSnackBar(
+        SnackBar(content: Text('Berhasil login sebagai $label')),
+      );
+
+      final jsName = jsonEncode(name);
+      final jsEmail = jsonEncode(email);
+      await _controller.runJavaScript(
+        'window.__nativeLoginSuccess && window.__nativeLoginSuccess($jsName, $jsEmail);',
+      );
+    } else {
+      await _controller.runJavaScript(
+        'window.__nativeLoginCancel && window.__nativeLoginCancel();',
+      );
+      final errText = auth.message ??
+          'Login Google gagal/dibatalkan (status: ${auth.status.name})';
+      messenger.showSnackBar(
+        SnackBar(content: Text(errText)),
+      );
     }
   }
 
@@ -175,16 +273,6 @@ class _NyaahLemburPageState extends State<NyaahLemburPage> {
                   color: Color(0xFFD3DC27),
                 ),
               ),
-            // Tombol keluar (hapus blok ini kalau mengganggu desain).
-            Positioned(
-              top: 8,
-              right: 8,
-              child: IconButton.filledTonal(
-                tooltip: 'Keluar',
-                onPressed: widget.auth.busy ? null : widget.auth.logout,
-                icon: const Icon(Icons.logout),
-              ),
-            ),
           ],
         ),
       ),
