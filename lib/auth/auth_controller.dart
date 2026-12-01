@@ -76,6 +76,9 @@ class AuthController extends ChangeNotifier {
     message = null;
     notifyListeners();
     try {
+      // Clear the previously selected Google identity so a fresh login
+      // always asks the user to choose an account again.
+      await _google.signOut();
       final account = await _google.signIn();
       if (account == null) {
         message = 'Login dibatalkan.';

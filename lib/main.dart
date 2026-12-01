@@ -109,7 +109,23 @@ class _NyaahLemburPageState extends State<NyaahLemburPage> {
     }
   }
 
+  function triggerNativeLogout(e) {
+    var el = e.target;
+    for (var i = 0; i < 14 && el && el !== document.body; i++) {
+      if (el.getAttribute && el.getAttribute('data-action') === 'logout') {
+        try {
+          if (window.NativeAuth && typeof window.NativeAuth.postMessage === 'function') {
+            window.NativeAuth.postMessage('logout');
+          }
+        } catch (err) {}
+        return;
+      }
+      el = el.parentElement;
+    }
+  }
+
   document.addEventListener('click', triggerGoogleAuth, true);
+  document.addEventListener('click', triggerNativeLogout, true);
 
   if (typeof render === 'function' && !window.__renderWrapped) {
     window.__renderWrapped = true;
@@ -176,6 +192,8 @@ class _NyaahLemburPageState extends State<NyaahLemburPage> {
           onMessageReceived: (msg) {
             if (msg.message == 'google_login') {
               _loginWithGoogle();
+            } else if (msg.message == 'logout') {
+              widget.auth.logout();
             }
           },
         )
