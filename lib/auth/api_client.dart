@@ -1,0 +1,156 @@
+import 'dart:async';
+import 'dart:convert';
+
+import 'package:http/http.dart' as http;
+
+import '../config.dart';
+import 'models.dart';
+import 'token_store.dart';
+
+/// Klien HTTP untuk google-auth-service (kontrak v1).
+class ApiClient {
+  ApiClient({required this.tokenStore, http.Client? client, String? baseUrl})
+      : _http = client ?? http.Client(),
+        _base = baseUrl ?? apiBaseUrl;
+
+  final TokenStore tokenStore;
+  final http.Client _http;
+  final String _base;
+
+  static const _timeout = Duration(seconds: 20);
+
+  Future<void>? _refreshing;
+
+  // ---- Endpoint publik ----
+
+  Future<({AppUser user, Tokens tokens, bool isNewUser})> loginWithGoogle({
+    required String idToken,
+    String? deviceName,
+  }) async {
+    final data = await _send('POST', '/auth/google', body: {
+      'id_token': idToken,
+      if (deviceName != null && deviceName.isNotEmpty)
+        'device_name': deviceName,
+    });
+    return (
+      user: AppUser.fromJson(data!['user'] as Map<String, dynamic>),
+      tokens: Tokens.fromJson(data['tokens'] as Map<String, dynamic>),
+      isNewUser: data['is_new_user'] as bool? ?? false,
+    );
+  }
+
+  Future<AppUser> me() async {
+    final data = await authed(
+      (access) => _send('GET', '/auth/me', accessToken: access),
+    );
+    return AppUser.fromJson(data!['user'] as Map<String, dynamic>);
+  }
+
+  Future<void> logout(String refreshToken) async {
+    await _send('POST', '/auth/logout', body: {'refresh_token': refreshToken});
+  }
+
+  // ---- Request terautentikasi + refresh single-flight ----
+
+  Future<Map<String, dynamic>?> authed(
+    Future<Map<String, dynamic>?> Function(String? accessToken) send,
+  ) async {
+    // Access token hilang dari memori (app baru dibuka): refresh dulu.
+    if (tokenStore.accessToken == null) await refreshOnce();
+    try {
+      return await send(tokenStore.accessToken);
+    } on ApiException catch (e) {
+      if (e.status == 401 && e.code == 'ACCESS_TOKEN_EXPIRED') {
+        await refreshOnce(); // semua request paralel menunggu Future yang sama
+        return send(tokenStore.accessToken); // ulang tepat satu kali
+      }
+      rethrow;
+    }
+  }
+
+  Future<void> refreshOnce() {
+    return _refreshing ??= _doRefresh().whenComplete(() => _refreshing = null);
+  }
+
+  Future<void> _doRefresh() async {
+    final refresh = await tokenStore.refreshToken();
+    if (refresh == null) {
+      throw const ApiException(
+        code: 'REFRESH_TOKEN_INVALID',
+        message: 'Sesi tidak ditemukan.',
+      );
+    }
+    try {
+      final data = await _send('POST', '/auth/refresh',
+          body: {'refresh_token': refresh});
+      await tokenStore
+          .save(Tokens.fromJson(data!['tokens'] as Map<String, dynamic>));
+    } on ApiException catch (e) {
+      // Sesi tidak bisa dipakai lagi. Jaringan/503: token dipertahankan.
+      if (e.code == 'REFRESH_TOKEN_INVALID' || e.code == 'ACCOUNT_DISABLED') {
+        await tokenStore.clear();
+      }
+      rethrow;
+    }
+  }
+
+  // ---- Transport ----
+
+  Future<Map<String, dynamic>?> _send(
+    String method,
+    String path, {
+    Map<String, dynamic>? body,
+    String? accessToken,
+  }) async {
+    final req = http.Request(method, Uri.parse('$_base$path'))
+      ..headers['Accept'] = 'application/json';
+    if (body != null) {
+      req.headers['Content-Type'] = 'application/json';
+      req.body = jsonEncode(body);
+    }
+    if (accessToken != null) {
+      req.headers['Authorization'] = 'Bearer $accessToken';
+    }
+
+    http.Response res;
+    try {
+      res = await http.Response.fromStream(
+        await _http.send(req).timeout(_timeout),
+      ).timeout(_timeout);
+    } on Object {
+      throw const ApiException(
+        code: ApiException.network,
+        message: 'Tidak dapat terhubung ke server.',
+      );
+    }
+
+    if (res.statusCode == 204) return null;
+
+    Map<String, dynamic>? json;
+    try {
+      json = jsonDecode(utf8.decode(res.bodyBytes)) as Map<String, dynamic>;
+    } on Object {
+      json = null;
+    }
+
+    if (res.statusCode >= 200 && res.statusCode < 300) {
+      final data = json?['data'];
+      if (data is Map<String, dynamic>) return data;
+      throw ApiException(
+        code: 'BAD_RESPONSE',
+        message: 'Respons server tidak dikenali.',
+        status: res.statusCode,
+      );
+    }
+
+    final err = json?['error'];
+    throw ApiException(
+      code: err is Map ? (err['code'] as String? ?? 'UNKNOWN') : 'UNKNOWN',
+      message: err is Map
+          ? (err['message'] as String? ?? 'Terjadi kesalahan.')
+          : 'Terjadi kesalahan.',
+      status: res.statusCode,
+      requestId: json?['request_id'] as String?,
+    );
+  }
+}
