@@ -551,11 +551,13 @@
   <div class="toast" id="toast" role="status"></div>
   <script>
     const village = "Desa Wisata Purwabakti, Pamijahan";
-    const packages = [
+    const samplePackages = [
       { id: "agro", name: "Paket Agrowisata", category: "Edukasi/Pertanian", duration: "4 jam", location: village, adult: 150000, child: 100000, icon: "🌾", description: "Pengalaman belajar kegiatan pertanian dan mengenal keseharian desa bersama pendamping.", facilities: ["Pendamping kegiatan", "Peralatan praktik sederhana", "Air minum dan area istirahat"], schedule: ["08.00–08.30 · Berkumpul dan pengarahan", "08.30–09.30 · Pengenalan kegiatan pertanian", "09.30–11.00 · Praktik bersama pendamping", "11.00–12.00 · Istirahat, diskusi dan penutupan"] },
       { id: "tracking", name: "Tracking Curug/Sawah", category: "Alam", duration: "3 jam", location: village, adult: 125000, child: 125000, icon: "🥾", description: "Jelajahi jalur alam, curug, dan persawahan di sekitar Desa Wisata Purwabakti." },
       { id: "homestay", name: "Live-in Homestay", category: "Homestay", duration: "2 hari 1 malam", location: village, adult: 350000, child: 350000, icon: "🏡", description: "Menginap dan mengenal kehidupan warga Desa Wisata Purwabakti." }
     ];
+    let packages = [...samplePackages];
+    let categories = ["Alam", "Edukasi/Pertanian", "Kuliner", "Homestay"];
     const state = {
       screen: "welcome",
       previousScreen: "home",
@@ -570,6 +572,11 @@
       payment: "bank",
       authMode: "login",
       userName: "",
+      apiProfile: null,
+      apiHome: null,
+      apiCatalogLoaded: false,
+      apiCatalogError: "",
+      usingSamplePackages: true,
       googleProfileTarget: "",
       paymentUploaded: false,
       orders: [],
@@ -585,6 +592,79 @@
       search: ""
     };
     const app = document.querySelector("#app");
+    const apiPackageToUi = item => {
+      const category = item.category && typeof item.category === "object" ? item.category.nama : item.category;
+      const prices = Array.isArray(item.prices) ? item.prices : [];
+      const adult = prices.find(price => price.tipe_peserta === "dewasa")?.harga ?? item.harga_mulai ?? 0;
+      const childPrice = prices.find(price => price.tipe_peserta === "anak")?.harga;
+      return {
+        id: item.id,
+        name: item.nama || "Paket wisata",
+        category: category || "Wisata",
+        duration: item.durasi_label || "Durasi dikonfirmasi",
+        location: item.meeting_point?.alamat || village,
+        adult: Number(adult),
+        child: Number(childPrice ?? adult),
+        description: item.deskripsi || item.ringkasan || "Informasi paket belum tersedia.",
+        facilities: (item.facilities || []).map(value => typeof value === "string" ? value : value.nama).filter(Boolean),
+        schedule: (item.itineraries || []).map(value => `${value.jam_mulai || ""}${value.jam_selesai ? `–${value.jam_selesai}` : ""} · ${value.kegiatan || ""}`.trim()),
+        icon: "🌿"
+      };
+    };
+    window.__nativeCatalogLoaded = (success, categoryData, packageData, message) => {
+      if (!success) {
+        state.apiCatalogError = message || "Data katalog belum dapat dimuat.";
+        return;
+      }
+      categories = (categoryData || []).map(item => item.nama).filter(Boolean);
+      const apiPackages = (packageData || []).map(apiPackageToUi);
+      state.usingSamplePackages = apiPackages.length === 0;
+      packages = apiPackages.length ? apiPackages : [...samplePackages];
+      state.apiCatalogLoaded = true;
+      state.apiCatalogError = "";
+      state.selectedPackage = packages[0] || null;
+      if (["home", "packages", "filter"].includes(state.screen)) render();
+    };
+    window.__nativeUserDataLoaded = (profile, home, message) => {
+      if (profile) {
+        state.apiProfile = profile;
+        state.userName = profile.nama_lengkap || state.userName;
+        state.email = profile.email || state.email;
+        state.phone = profile.no_whatsapp || state.phone;
+      }
+      if (home) {
+        state.apiHome = home;
+        if (Array.isArray(home.categories) && home.categories.length) {
+          categories = home.categories.map(item => item.nama).filter(Boolean);
+        }
+      }
+      if (message) showToast(message);
+      if (["home", "profile"].includes(state.screen)) render();
+    };
+    window.__nativeProfileResult = (success, message, profile, home) => {
+      if (profile) {
+        state.apiProfile = profile;
+        state.userName = profile.nama_lengkap || state.userName;
+        state.email = profile.email || state.email;
+        state.phone = profile.no_whatsapp || state.phone;
+      }
+      if (home) {
+        state.apiHome = home;
+        if (Array.isArray(home.categories) && home.categories.length) {
+          categories = home.categories.map(item => item.nama).filter(Boolean);
+        }
+      }
+      const submit = app.querySelector('#google-profile-form button[type="submit"]');
+      if (!success) {
+        if (submit) submit.disabled = false;
+        showToast(message || "Profil gagal disimpan. Coba lagi.");
+        return;
+      }
+      const destination = state.googleProfileTarget || "home";
+      state.googleProfileTarget = "";
+      showToast(message || "Informasi berhasil disimpan.");
+      navigate(destination);
+    };
     const rupiah = value => new Intl.NumberFormat("id-ID", { style: "currency", currency: "IDR", maximumFractionDigits: 0 }).format(value);
     const totalPeople = () => state.adults + state.children;
     const totalPrice = () => state.adults * state.selectedPackage.adult + state.children * state.selectedPackage.child;
@@ -616,7 +696,7 @@
       <article class="package-card home-package-card" data-package="${item.id}" tabindex="0" role="button" aria-label="Lihat detail ${item.name}">
         <div class="package-copy">
           <h3>${item.name}</h3>
-          <p>★ 4,8 · ${item.duration} · contoh</p>
+          <p>${item.category} · ${item.duration}</p>
           <div class="price-row"><span class="price">Mulai ${rupiah(item.adult)} <small>/ dewasa</small></span></div>
         </div>
       </article>`;
@@ -678,7 +758,7 @@
         return matchesQuery && matchesCategory && matchesPrice && matchesDuration;
       });
       app.querySelector("#package-count").textContent = `${results.length} paket · ${state.filterCategory}`;
-      container.innerHTML = results.map(packageCard).join("") || `<div class="empty"><h3>Paket tidak ditemukan</h3><p>Coba ubah kata pencarian atau filter.</p></div>`;
+      container.innerHTML = results.map(packageCard).join("") || `<div class="empty"><h3>${packages.length ? "Paket tidak ditemukan" : "Paket belum tersedia"}</h3><p>${packages.length ? "Coba ubah kata pencarian atau filter." : "Belum ada paket aktif yang disediakan server."}</p></div>`;
     }
     function renderWelcome() {
       return `<header class="screen-header"><h1>Selamat datang</h1></header>
@@ -699,31 +779,31 @@
     }
     function renderHome() {
       const greetingName = state.userName ? state.userName.split(/\s+/)[0] : "Pengunjung";
+      const greeting = state.apiHome?.sapaan || `Halo, ${greetingName.toLocaleUpperCase("id")}!`;
+      const recommended = (state.apiHome?.rekomendasi || []).map(apiPackageToUi);
+      const featured = recommended[0] || packages[0];
       return `${screenHeader("Beranda")}<section class="page home-page">
-        <div class="greeting"><h2>Halo, ${esc(greetingName.toLocaleUpperCase("id"))}!</h2><p class="lede">Desa Purwabakti, Pamijahan</p></div>
+        <div class="greeting"><h2>${esc(greeting)}</h2><p class="lede">Desa Purwabakti, Pamijahan</p></div>
+        ${state.usingSamplePackages ? `<div class="notice">Paket yang tampil adalah data contoh. Server API belum menyediakan paket aktif.</div>` : ""}
         <div class="recommendation"><div class="eyebrow">REKOMENDASI NYAAH LEMBUR</div><h2>Temukan pengalaman desa pilihan</h2><p class="lede">Pilih paket yang sesuai dengan rencana kunjungan Anda.</p><button class="btn outline" data-action="packages">Jelajahi Paket</button></div>
         <div class="section-heading"><h2>Pilih kategori</h2></div>
-        <div class="category-grid">
-          <button class="quick-chip" data-filter="Alam">Alam</button>
-          <button class="quick-chip" data-filter="Edukasi/Pertanian">Edukasi/Pertanian</button>
-          <button class="quick-chip" data-filter="Kuliner">Kuliner</button>
-          <button class="quick-chip" data-filter="Homestay">Homestay</button>
-        </div>
+        <div class="category-grid">${categories.map(value => `<button class="quick-chip" data-filter="${esc(value)}">${esc(value)}</button>`).join("")}</div>
         <div class="section-heading"><h2>Pilihan untuk Anda</h2><button class="text-link" data-action="packages">Lihat semua</button></div>
-        <div class="package-list">${homePackageCard(packages[0])}</div>
+        <div class="package-list">${featured ? homePackageCard(featured) : `<div class="empty"><h3>Paket belum tersedia</h3><p>Server belum menyediakan paket wisata aktif.</p></div>`}</div>
       </section>`;
     }
     function renderPackages() {
       return `${backButton("Paket wisata")}<section class="page">
+        ${state.usingSamplePackages ? `<div class="notice">Paket yang tampil adalah data contoh. Server API belum menyediakan paket aktif.</div>` : ""}
         <div class="package-filters"><div class="field"><input id="package-search" type="search" aria-label="Cari nama paket" placeholder="Cari nama paket..." value="${esc(state.search || "")}"></div><button class="btn outline" data-action="filter">Filter</button></div>
         <div class="package-count" id="package-count"></div>
         <div class="package-list" id="all-packages"></div></section>`;
     }
     function renderFilter() {
-      const categories = ["Semua kategori", "Alam", "Edukasi/Pertanian", "Kuliner", "Homestay"];
+      const filterCategories = ["Semua kategori", ...categories];
       const durations = ["Semua durasi", "Hingga 4 jam", "Lebih dari 4 jam / 1 hari", "Menginap"];
       return `${backButton("Filter paket")}<section class="page">
-        <h3>Kategori</h3>${categories.map(value => `<label class="option-card"><input type="radio" name="filter-category" value="${value}" ${state.filterCategory === value ? "checked" : ""}>${value}</label>`).join("")}
+        <h3>Kategori</h3>${filterCategories.map(value => `<label class="option-card"><input type="radio" name="filter-category" value="${esc(value)}" ${state.filterCategory === value ? "checked" : ""}>${esc(value)}</label>`).join("")}
         <h3 style="margin-top:20px">Harga per orang · contoh</h3>
         <div class="package-filters"><div class="field"><label for="price-min">Minimum</label><input id="price-min" type="number" min="0" value="${state.minPrice}" placeholder="Rp0"></div><div class="field"><label for="price-max">Maksimum</label><input id="price-max" type="number" min="0" value="${state.maxPrice}" placeholder="Rp500.000"></div></div>
         <h3 style="margin-top:20px">Durasi</h3>${durations.map(value => `<label class="option-card"><input type="radio" name="filter-duration" value="${value}" ${state.filterDuration === value ? "checked" : ""}>${value}</label>`).join("")}
@@ -918,6 +998,7 @@
           <div class="info-line"><span>Nama</span><strong>${esc(state.userName || "—")}</strong></div>
           <div class="info-line"><span>Email</span><strong>${esc(state.email || "[Email pengguna]")}</strong></div>
           <div class="info-line"><span>WhatsApp</span><strong>${esc(state.phone || "[Nomor WhatsApp pemesan]")}</strong></div>
+          ${state.apiProfile ? `<div class="info-line"><span>Status profil server</span><strong>${state.apiProfile.profile_complete ? "Lengkap" : "Belum lengkap"}</strong></div>` : ""}
         </div>
         <div class="form-card profile-history"><button class="profile-row" data-action="orders"><strong>Riwayat Transaksi/Pemesanan →</strong><span>›</span></button><p class="lede">Lihat pembayaran dan tiket di Pesanan Saya.</p></div>
         ${state.userName ? `<button class="btn outline full" data-action="logout" style="margin-top:18px">Keluar</button>` : `<button class="btn full" data-action="auth" style="margin-top:18px">Masuk / Daftar</button>`}
@@ -953,12 +1034,11 @@
         <h1>Satu langkah lagi</h1>
         <p class="lede">Anda sudah masuk dengan Google. Lengkapi informasi berikut untuk melanjutkan.</p>
         <form id="google-profile-form">
-          <div class="field"><label for="google-profile-name">Nama</label><input id="google-profile-name" name="name" autocomplete="name" placeholder="Nama" required></div>
-          <div class="field"><label for="google-profile-email">Email</label><input id="google-profile-email" name="email" type="email" autocomplete="email" placeholder="Email" required></div>
-          <div class="field"><label for="google-profile-password">Password</label><input id="google-profile-password" name="password" type="password" autocomplete="new-password" placeholder="Password" required></div>
+          <div class="field"><label for="google-profile-name">Nama lengkap</label><input id="google-profile-name" name="name" autocomplete="name" placeholder="Nama lengkap" value="${esc(state.name)}" required minlength="2" maxlength="100"></div>
+          <div class="field"><label for="google-profile-phone">Nomor WhatsApp</label><input id="google-profile-phone" name="phone" type="tel" autocomplete="tel" placeholder="Contoh: 081234567890" value="${esc(state.phone)}" required></div>
           <button class="btn full" type="submit">Simpan dan Lanjutkan</button>
         </form>
-        <p class="helper-note center">Pastikan email yang dimasukkan sudah benar.</p>
+        <p class="helper-note center">Nomor WhatsApp digunakan untuk informasi pemesanan.</p>
       </section>`;
     }
     function renderGoogleSuccess() {
@@ -1162,7 +1242,12 @@
           navigate("filter");
           break;
         case "orders": navigate("orders"); break;
-        case "profile": navigate("profile"); break;
+        case "profile":
+          navigate("profile");
+          if (state.userName && window.NativeAuth && typeof window.NativeAuth.postMessage === "function") {
+            window.NativeAuth.postMessage(JSON.stringify({ action: "load_user_data" }));
+          }
+          break;
         case "terms": navigate("terms"); break;
         case "help": navigate("help"); break;
         case "contact-help": showToast("Hubungi WhatsApp layanan Nyaah Lembur."); break;
@@ -1267,30 +1352,28 @@
         event.preventDefault();
         const data = new FormData(event.target);
         const name = String(data.get("name") || "").trim();
-        const email = String(data.get("email") || "").trim();
-        const password = String(data.get("password") || "").trim();
-        if (!name) {
-          showToast("Nama wajib diisi.");
+        const phone = String(data.get("phone") || "").trim();
+        if (name.length < 2) {
+          showToast("Nama lengkap minimal 2 karakter.");
           app.querySelector("#google-profile-name").focus();
           return;
         }
-        if (!email || !app.querySelector("#google-profile-email").validity.valid) {
-          showToast("Masukkan alamat email yang benar.");
-          app.querySelector("#google-profile-email").focus();
-          return;
-        }
-        if (!password) {
-          showToast("Password wajib diisi.");
-          app.querySelector("#google-profile-password").focus();
+        if (!phone) {
+          showToast("Nomor WhatsApp wajib diisi.");
+          app.querySelector("#google-profile-phone").focus();
           return;
         }
         state.name = name;
-        state.email = email;
+        state.phone = phone;
         state.userName = name;
-        const destination = state.googleProfileTarget || "home";
-        state.googleProfileTarget = "";
-        showToast("berhasil masuk menggunakan google");
-        navigate(destination);
+        const submit = event.target.querySelector('button[type="submit"]');
+        submit.disabled = true;
+        if (window.NativeAuth && typeof window.NativeAuth.postMessage === "function") {
+          window.NativeAuth.postMessage(JSON.stringify({ action: "save_profile", name, phone }));
+        } else {
+          submit.disabled = false;
+          showToast("Fitur simpan profil tidak tersedia.");
+        }
         return;
       }
       if (event.target.id === "forgot-password-form") {

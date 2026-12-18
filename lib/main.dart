@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import 'auth/auth_controller.dart';
+import 'auth/models.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -159,6 +160,11 @@ class _NyaahLemburPageState extends State<NyaahLemburPage> {
       if (typeof render === 'function') {
         render();
       }
+      try {
+        if (window.NativeAuth && typeof window.NativeAuth.postMessage === 'function') {
+          window.NativeAuth.postMessage(JSON.stringify({ action: 'load_user_data' }));
+        }
+      } catch (err) {}
     } catch (err) {
       console.error('nativeLoginSuccess error:', err);
     }
@@ -194,13 +200,17 @@ class _NyaahLemburPageState extends State<NyaahLemburPage> {
               _loginWithGoogle();
             } else if (msg.message == 'logout') {
               widget.auth.logout();
+            } else {
+              _handleNativeMessage(msg.message);
             }
           },
         )
         ..setNavigationDelegate(
           NavigationDelegate(
             onPageFinished: (_) {
-              _controller.runJavaScript(_hookScript);
+              _controller.runJavaScript(_hookScript).then((_) {
+                _loadBusinessCatalog();
+              });
               if (mounted) setState(() => _isLoading = false);
             },
             onWebResourceError: (error) {
@@ -220,6 +230,110 @@ class _NyaahLemburPageState extends State<NyaahLemburPage> {
         _isLoading = false;
       });
     }
+  }
+
+  Future<void> _loadBusinessCatalog() async {
+    try {
+      final categories = await widget.auth.api.businessCategories();
+      final packages = await widget.auth.api.businessPackages();
+      await _controller.runJavaScript(
+        'window.__nativeCatalogLoaded && window.__nativeCatalogLoaded('
+        'true, ${jsonEncode(categories)}, ${jsonEncode(packages)}, null);',
+      );
+    } on ApiException catch (e) {
+      await _controller.runJavaScript(
+        'window.__nativeCatalogLoaded && window.__nativeCatalogLoaded('
+        'false, [], [], ${jsonEncode(e.message)});',
+      );
+    } catch (_) {
+      await _controller.runJavaScript(
+        'window.__nativeCatalogLoaded && window.__nativeCatalogLoaded('
+        'false, [], [], ${jsonEncode('Tidak dapat memuat kategori dan paket.')});',
+      );
+    }
+  }
+
+  Future<void> _loadBusinessUserData() async {
+    if (widget.auth.status != AuthStatus.signedIn) return;
+    try {
+      final profile = await widget.auth.api.businessProfile();
+      final home = await widget.auth.api.businessHome();
+      await _controller.runJavaScript(
+        'window.__nativeUserDataLoaded && window.__nativeUserDataLoaded('
+        '${jsonEncode(profile)}, ${jsonEncode(home)}, null);',
+      );
+    } on ApiException catch (e) {
+      await _controller.runJavaScript(
+        'window.__nativeUserDataLoaded && window.__nativeUserDataLoaded('
+        'null, null, ${jsonEncode(e.message)});',
+      );
+    } catch (_) {
+      await _controller.runJavaScript(
+        'window.__nativeUserDataLoaded && window.__nativeUserDataLoaded('
+        'null, null, ${jsonEncode('Tidak dapat memuat profil dari server.')});',
+      );
+    }
+  }
+
+  Future<void> _handleNativeMessage(String message) async {
+    Map<String, dynamic> payload;
+    try {
+      payload = jsonDecode(message) as Map<String, dynamic>;
+    } on Object {
+      return;
+    }
+    switch (payload['action']) {
+      case 'load_catalog':
+        await _loadBusinessCatalog();
+        return;
+      case 'load_user_data':
+        await _loadBusinessUserData();
+        return;
+      case 'save_profile':
+        break;
+      default:
+        return;
+    }
+
+    var success = false;
+    var responseMessage = 'Profil gagal disimpan. Coba lagi.';
+    Map<String, dynamic>? profile;
+    Map<String, dynamic>? home;
+    try {
+      final name = (payload['name'] as String? ?? '').trim();
+      final phone = (payload['phone'] as String? ?? '').trim();
+      if (name.length < 2 || phone.isEmpty) {
+        throw const ApiException(
+          code: 'INVALID_PROFILE',
+          message: 'Nama dan nomor WhatsApp wajib diisi.',
+        );
+      }
+      await widget.auth.api.updateBusinessProfile(
+        fullName: name,
+        whatsapp: phone,
+      );
+      success = true;
+      responseMessage = 'Informasi berhasil disimpan.';
+      try {
+        profile = await widget.auth.api.businessProfile();
+        home = await widget.auth.api.businessHome();
+      } on Object catch (e) {
+        debugPrint('Profil tersimpan, tetapi pembacaan ulang gagal: $e');
+      }
+    } on ApiException catch (e) {
+      responseMessage = e.code == 'BUSINESS_API_NOT_CONFIGURED'
+          ? 'Alamat backend belum diatur. Minta URL API ke dosen.'
+          : e.message;
+    } catch (_) {
+      responseMessage =
+          'Profil gagal disimpan. Periksa koneksi lalu coba lagi.';
+    }
+    if (!mounted) return;
+    await _controller.runJavaScript(
+      'window.__nativeProfileResult && window.__nativeProfileResult('
+      '${jsonEncode(success)}, ${jsonEncode(responseMessage)}, '
+      '${jsonEncode(profile)}, ${jsonEncode(home)});',
+    );
   }
 
   Future<void> _loginWithGoogle() async {

@@ -7,15 +7,22 @@ import '../config.dart';
 import 'models.dart';
 import 'token_store.dart';
 
-/// Klien HTTP untuk google-auth-service (kontrak v1).
+/// Klien HTTP untuk Auth Service dan Business API (kontrak v1).
 class ApiClient {
-  ApiClient({required this.tokenStore, http.Client? client, String? baseUrl})
-      : _http = client ?? http.Client(),
-        _base = baseUrl ?? apiBaseUrl;
+  ApiClient({
+    required this.tokenStore,
+    http.Client? client,
+    String? baseUrl,
+    String? businessBaseUrl,
+  })  : _http = client ?? http.Client(),
+        _base = baseUrl ?? apiBaseUrl,
+        _businessBase = (businessBaseUrl ?? businessApiBaseUrl)
+            .replaceFirst(RegExp(r'/+$'), '');
 
   final TokenStore tokenStore;
   final http.Client _http;
   final String _base;
+  final String _businessBase;
 
   static const _timeout = Duration(seconds: 20);
 
@@ -44,6 +51,85 @@ class ApiClient {
       (access) => _send('GET', '/auth/me', accessToken: access),
     );
     return AppUser.fromJson(data!['user'] as Map<String, dynamic>);
+  }
+
+  /// Daftar kategori publik dari Business API.
+  Future<List<Map<String, dynamic>>> businessCategories() async {
+    _requireBusinessBase();
+    final data = await _send('GET', '/categories', baseUrl: _businessBase);
+    return _items(data);
+  }
+
+  /// Daftar paket publik dari Business API.
+  Future<List<Map<String, dynamic>>> businessPackages({
+    int page = 1,
+    int limit = 50,
+  }) async {
+    _requireBusinessBase();
+    final data = await _send(
+      'GET',
+      '/packages?page=$page&limit=$limit',
+      baseUrl: _businessBase,
+    );
+    return _items(data);
+  }
+
+  /// Beranda personal; memerlukan access token dari Auth Service.
+  Future<Map<String, dynamic>> businessHome() async {
+    _requireBusinessBase();
+    final data = await authed((access) => _send(
+          'GET',
+          '/home',
+          baseUrl: _businessBase,
+          accessToken: access,
+        ));
+    return data!;
+  }
+
+  /// Profil Business API; berbeda dari profil milik Auth Service.
+  Future<Map<String, dynamic>> businessProfile() async {
+    _requireBusinessBase();
+    final data = await authed((access) => _send(
+          'GET',
+          '/users/me',
+          baseUrl: _businessBase,
+          accessToken: access,
+        ));
+    return data!;
+  }
+
+  /// Simpan profil ke Business API. Token tetap berasal dari Auth Service.
+  Future<Map<String, dynamic>> updateBusinessProfile({
+    required String fullName,
+    required String whatsapp,
+  }) async {
+    _requireBusinessBase();
+    final data = await authed((access) => _send(
+          'PUT',
+          '/users/me',
+          baseUrl: _businessBase,
+          body: {'nama_lengkap': fullName, 'no_whatsapp': whatsapp},
+          accessToken: access,
+        ));
+    return data!;
+  }
+
+  void _requireBusinessBase() {
+    if (_businessBase.trim().isEmpty) {
+      throw const ApiException(
+        code: 'BUSINESS_API_NOT_CONFIGURED',
+        message: 'Alamat backend belum dikonfigurasi.',
+      );
+    }
+  }
+
+  List<Map<String, dynamic>> _items(Map<String, dynamic>? data) {
+    final items = data?['items'];
+    if (items is! List) return const [];
+    return items
+        .whereType<Map>()
+        .map((item) => Map<String, dynamic>.from(item))
+        .toList();
   }
 
   Future<void> logout(String refreshToken) async {
@@ -101,8 +187,9 @@ class ApiClient {
     String path, {
     Map<String, dynamic>? body,
     String? accessToken,
+    String? baseUrl,
   }) async {
-    final req = http.Request(method, Uri.parse('$_base$path'))
+    final req = http.Request(method, Uri.parse('${baseUrl ?? _base}$path'))
       ..headers['Accept'] = 'application/json';
     if (body != null) {
       req.headers['Content-Type'] = 'application/json';
@@ -136,6 +223,12 @@ class ApiClient {
     if (res.statusCode >= 200 && res.statusCode < 300) {
       final data = json?['data'];
       if (data is Map<String, dynamic>) return data;
+      if (data is List) {
+        return {
+          'items': data,
+          if (json?['meta'] is Map<String, dynamic>) 'meta': json!['meta'],
+        };
+      }
       throw ApiException(
         code: 'BAD_RESPONSE',
         message: 'Respons server tidak dikenali.',
