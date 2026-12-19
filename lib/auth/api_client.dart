@@ -114,6 +114,65 @@ class ApiClient {
     return data!;
   }
 
+  /// Membuat pesanan wisata pada Business API.
+  Future<Map<String, dynamic>> createBusinessBooking({
+    required String packageId,
+    required String visitDate,
+    required List<Map<String, dynamic>> participants,
+    required String fullName,
+    required String whatsapp,
+    String? note,
+    required String idempotencyKey,
+  }) async {
+    _requireBusinessBase();
+    final data = await authed((access) => _send(
+          'POST',
+          '/bookings',
+          baseUrl: _businessBase,
+          accessToken: access,
+          idempotencyKey: idempotencyKey,
+          body: {
+            'package_id': packageId,
+            'tanggal_kunjungan': visitDate,
+            'peserta': participants,
+            'nama_pemesan': fullName,
+            'no_whatsapp': whatsapp,
+            if (note != null && note.trim().isNotEmpty) 'catatan': note.trim(),
+          },
+        ));
+    return data!;
+  }
+
+  /// Membaca pesanan wisata milik pengguna dari Business API.
+  Future<List<Map<String, dynamic>>> businessBookings({
+    int page = 1,
+    int limit = 20,
+  }) async {
+    _requireBusinessBase();
+    final list = await authed((access) => _send(
+          'GET',
+          '/bookings?tab=semua&page=$page&limit=$limit',
+          baseUrl: _businessBase,
+          accessToken: access,
+        ));
+    final summaries = _items(list);
+    return Future.wait(summaries.map((summary) async {
+      final id = summary['id'];
+      if (id is! String || id.isEmpty) return summary;
+      try {
+        final detail = await authed((access) => _send(
+              'GET',
+              '/bookings/$id',
+              baseUrl: _businessBase,
+              accessToken: access,
+            ));
+        return detail ?? summary;
+      } on ApiException {
+        return summary;
+      }
+    }));
+  }
+
   void _requireBusinessBase() {
     if (_businessBase.trim().isEmpty) {
       throw const ApiException(
@@ -188,6 +247,7 @@ class ApiClient {
     Map<String, dynamic>? body,
     String? accessToken,
     String? baseUrl,
+    String? idempotencyKey,
   }) async {
     final req = http.Request(method, Uri.parse('${baseUrl ?? _base}$path'))
       ..headers['Accept'] = 'application/json';
@@ -197,6 +257,9 @@ class ApiClient {
     }
     if (accessToken != null) {
       req.headers['Authorization'] = 'Bearer $accessToken';
+    }
+    if (idempotencyKey != null && idempotencyKey.isNotEmpty) {
+      req.headers['Idempotency-Key'] = idempotencyKey;
     }
 
     http.Response res;

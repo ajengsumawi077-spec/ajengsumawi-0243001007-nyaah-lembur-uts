@@ -556,13 +556,17 @@
       { id: "tracking", name: "Tracking Curug/Sawah", category: "Alam", duration: "3 jam", location: village, adult: 125000, child: 125000, icon: "🥾", description: "Jelajahi jalur alam, curug, dan persawahan di sekitar Desa Wisata Purwabakti." },
       { id: "homestay", name: "Live-in Homestay", category: "Homestay", duration: "2 hari 1 malam", location: village, adult: 350000, child: 350000, icon: "🏡", description: "Menginap dan mengenal kehidupan warga Desa Wisata Purwabakti." }
     ];
+    const localToday = () => {
+      const now = new Date();
+      return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+    };
     let packages = [...samplePackages];
     let categories = ["Alam", "Edukasi/Pertanian", "Kuliner", "Homestay"];
     const state = {
       screen: "welcome",
       previousScreen: "home",
       selectedPackage: packages[0],
-      date: "2026-11-21",
+      date: localToday(),
       adults: 2,
       children: 1,
       name: "",
@@ -579,6 +583,9 @@
       usingSamplePackages: true,
       googleProfileTarget: "",
       paymentUploaded: false,
+      isSubmittingBooking: false,
+      bookingIntent: "",
+      bookingIdempotencyKey: "",
       orders: [],
       activeOrderId: null,
       orderCode: "",
@@ -600,6 +607,7 @@
       return {
         id: item.id,
         name: item.nama || "Paket wisata",
+        pricingModel: item.pricing_model || "dewasa_anak",
         category: category || "Wisata",
         duration: item.durasi_label || "Durasi dikonfirmasi",
         location: item.meeting_point?.alamat || village,
@@ -640,6 +648,64 @@
       }
       if (message) showToast(message);
       if (["home", "profile"].includes(state.screen)) render();
+    };
+    const apiBookingToUi = booking => {
+      const participants = Array.isArray(booking.peserta) ? booking.peserta : [];
+      const adults = Number(participants.find(item => item.tipe_peserta === "dewasa")?.jumlah || 0);
+      const children = Number(participants.find(item => item.tipe_peserta === "anak")?.jumlah || 0);
+      const general = Number(participants.find(item => item.tipe_peserta === "umum")?.jumlah || 0);
+      const status = {
+        menunggu_pembayaran: "Menunggu Pembayaran",
+        diproses: "Menunggu Verifikasi",
+        berhasil: "Berhasil/Selesai",
+        selesai: "Berhasil/Selesai",
+        kedaluwarsa: "Kedaluwarsa",
+        dibatalkan: "Dibatalkan"
+      }[booking.status] || booking.status || "Menunggu Pembayaran";
+      return {
+        id: booking.id,
+        code: booking.kode_pesanan || booking.id,
+        packageId: booking.package_id,
+        packageName: booking.nama_paket || "Paket wisata",
+        date: booking.tanggal_kunjungan,
+        adults,
+        children,
+        people: Number(booking.total_peserta || adults + children + general),
+        participantText: general ? `${general} peserta` : `${adults} dewasa + ${children} anak`,
+        total: Number(booking.total || 0),
+        name: booking.nama_pemesan || state.name,
+        phone: booking.no_whatsapp || state.phone,
+        note: booking.catatan || "",
+        payment: "",
+        status,
+        fromApi: true
+      };
+    };
+    window.__nativeBookingsLoaded = (success, bookingData, message) => {
+      if (!success) {
+        showToast(message || "Pesanan belum dapat dimuat dari server.");
+        return;
+      }
+      state.orders = (bookingData || []).map(apiBookingToUi);
+      if (["orders", "order-detail"].includes(state.screen)) render();
+    };
+    window.__nativeBookingResult = (success, message, bookingData) => {
+      state.isSubmittingBooking = false;
+      const submit = app.querySelector('[data-action="checkout"]');
+      if (submit) submit.disabled = false;
+      if (!success || !bookingData) {
+        showToast(message || "Pesanan gagal dikirim ke API.");
+        return;
+      }
+      const order = apiBookingToUi(bookingData);
+      state.orders = [order, ...state.orders.filter(item => item.id !== order.id)];
+      state.bookingIntent = "";
+      state.bookingIdempotencyKey = "";
+      state.activeOrderId = order.id;
+      state.orderCode = order.code;
+      state.orderTab = "pending";
+      showToast(message || "Pesanan berhasil dicatat di API.");
+      navigate("orders");
     };
     window.__nativeProfileResult = (success, message, profile, home) => {
       if (profile) {
@@ -835,7 +901,7 @@
       const item = state.selectedPackage;
       return `${backButton("Formulir pemesanan")}<section class="page">
         <div class="selected-package"><h3>${item.name}</h3><p>${item.category} · ${item.duration}<br>${item.location}</p></div>
-        <div class="field"><label for="visit-date">Tanggal kunjungan *</label><input id="visit-date" type="date" min="${new Date().toISOString().slice(0,10)}" value="${esc(state.date)}" required></div>
+        <div class="field"><label for="visit-date">Tanggal kunjungan *</label><input id="visit-date" type="date" min="${localToday()}" value="${esc(state.date)}" required></div>
         <div class="form-card"><h3>Jumlah peserta *</h3>
           <div class="quantity"><div><strong>Dewasa</strong><small>${rupiah(item.adult)} / orang · contoh</small></div><div class="stepper"><button data-qty="adults" data-delta="-1" aria-label="Kurangi dewasa">−</button><output>${state.adults}</output><button data-qty="adults" data-delta="1" aria-label="Tambah dewasa">+</button></div></div>
           <div class="quantity"><div><strong>Anak (3–12 tahun)</strong><small>${rupiah(item.child)} / orang · contoh</small></div><div class="stepper"><button data-qty="children" data-delta="-1" aria-label="Kurangi anak">−</button><output>${state.children}</output><button data-qty="children" data-delta="1" aria-label="Tambah anak">+</button></div></div>
@@ -846,7 +912,8 @@
         <div class="field"><label for="customer-phone">No. WhatsApp *</label><input id="customer-phone" type="tel" inputmode="tel" autocomplete="tel" placeholder="Nomor WhatsApp pemesan" value="${esc(state.phone)}" required><p class="help">Nomor ini juga ditampilkan di informasi akun.</p></div>
         <div class="field"><label for="booking-note">Catatan khusus (opsional)</label><textarea id="booking-note" placeholder="Contoh: membawa 1 anak usia 8 tahun...">${esc(state.note)}</textarea></div>
         ${renderSummary()}
-        <div class="sticky-action"><button class="btn full" data-action="checkout">Lanjut Pembayaran · ${rupiah(totalPrice())}</button></div>
+        ${state.usingSamplePackages ? `<div class="notice">Paket ini hanya contoh lokal dan belum tersedia di API. Pemesanan belum bisa dikirim ke server.</div>` : ""}
+        <div class="sticky-action"><button class="btn full" data-action="checkout" ${state.isSubmittingBooking || state.usingSamplePackages ? "disabled" : ""}>${state.isSubmittingBooking ? "Mengirim Pesanan…" : "Kirim Pemesanan"}</button></div>
       </section>`;
     }
     function renderSummary() {
@@ -946,19 +1013,16 @@
           : order.status === "Menunggu Verifikasi"
             ? "processing"
             : "pending";
-        const action = key === "done" ? "Buka Rincian Tiket" : key === "processing" ? "Lihat Status Verifikasi" : "Lanjut ke Diproses";
         const item = packages.find(packageItem => packageItem.id === order.packageId);
         return `<article class="order-card" data-order="${esc(order.id)}" tabindex="0" role="button">
           <strong>${key === "processing" ? "Diproses · " : ""}${esc(order.status)}</strong>
-          <div class="order-code">${esc(order.id)}</div>
+          <div class="order-code">${esc(order.code || order.id)}</div>
           <h3>${esc(order.packageName)}</h3>
           <p class="helper-note">Nama pemesan: ${esc(order.name)}</p>
           <p class="helper-note">WhatsApp: ${esc(order.phone)}</p>
-          <p class="lede">${formatDate(order.date)} · 08.00 WIB</p>
-          <p class="helper-note">${order.adults} dewasa + ${order.children} anak · ${rupiah(order.total)}</p>
-          ${key === "done" ? `<div class="ticket"><div class="eyebrow center">TIKET DIGITAL · CONTOH</div><div class="ticket-code">${esc(order.id)}</div><img class="qr-image" src="assets/ticket-qr-example.png" alt="Kode QR tiket contoh, bukan tiket valid"><div class="info-line"><span>Pemesan</span><strong>${esc(order.name)}</strong></div><div class="info-line"><span>Paket</span><strong>${esc(order.packageName)}</strong></div><div class="info-line"><span>Tanggal</span><strong>${formatDate(order.date)}</strong></div><div class="info-line"><span>Peserta</span><strong>${order.adults} dewasa · ${order.children} anak</strong></div><div class="summary-line total"><span>Total</span><strong>${rupiah(order.total)}</strong></div><p class="helper-note center">QR ini hanya contoh dan tidak berlaku untuk masuk.</p></div>` : ""}
-          <button class="btn outline full" data-order="${esc(order.id)}" data-order-action="${key}" style="margin-top:8px">${action}</button>
-          ${key === "processing" ? `<button class="btn full" data-order="${esc(order.id)}" data-order-action="complete" style="margin-top:8px">Lanjut ke Berhasil/Selesai</button>` : ""}
+          <p class="lede">${formatDate(order.date)} · ${esc(item?.schedule?.[0]?.split("·")[0]?.trim() || "Waktu sesuai konfirmasi API")}</p>
+          <p class="helper-note">${esc(order.participantText || `${order.adults} dewasa + ${order.children} anak`)} · ${rupiah(order.total)}</p>
+          <button class="btn outline full" data-order="${esc(order.id)}" data-order-action="view" style="margin-top:8px">Lihat Rincian Pesanan</button>
         </article>`;
       };
       return `${screenHeader("Pesanan Saya")}<section class="page">
@@ -982,12 +1046,10 @@
         shopeepay: "ShopeePay"
       }[order.payment] || "Belum dipilih";
       return `${backButton("Status pesanan")}<section class="page">
-        <div class="status-card"><div class="status-top"><div><div class="eyebrow">NOMOR PESANAN</div><h3 style="margin:5px 0 0">${order.id}</h3></div><span class="status-pill">${order.status}</span></div>
+        <div class="status-card"><div class="status-top"><div><div class="eyebrow">NOMOR PESANAN</div><h3 style="margin:5px 0 0">${esc(order.code || order.id)}</h3></div><span class="status-pill">${esc(order.status)}</span></div>
         <div class="progress"><span class="dot done">✓</span><span class="progress-track"></span><span class="dot done">✓</span><span class="progress-track"></span><span class="dot ${order.status === "Berhasil/Selesai" ? "done" : ""}">${order.status === "Berhasil/Selesai" ? "✓" : "3"}</span></div><div class="order-meta"><span>Dipesan</span><span>Pembayaran</span><span>Konfirmasi</span></div></div>
-        <div class="summary"><h3>Ringkasan perjalanan</h3><div class="info-line"><span>Paket</span><strong>${esc(order.packageName)}</strong></div><div class="info-line"><span>Kategori</span><strong>${esc(item ? item.category : "—")}</strong></div><div class="info-line"><span>Tanggal kunjungan</span><strong>${formatDate(order.date)}</strong></div><div class="info-line"><span>Durasi</span><strong>${esc(item ? item.duration : "—")}</strong></div><div class="info-line"><span>Lokasi</span><strong>${esc(item ? item.location : "—")}</strong></div><div class="info-line"><span>Peserta</span><strong>${order.adults} dewasa · ${order.children} anak (${order.people} orang)</strong></div><div class="info-line"><span>Nama pemesan</span><strong>${esc(order.name)}</strong></div><div class="info-line"><span>No. WhatsApp</span><strong>${esc(order.phone)}</strong></div><div class="info-line"><span>Metode pembayaran</span><strong>${paymentMethod}</strong></div>${order.note ? `<div class="info-line"><span>Catatan</span><strong>${esc(order.note)}</strong></div>` : ""}<div class="summary-line total"><span>Total reservasi</span><strong>${rupiah(order.total)}</strong></div></div>
-        <div class="notice">Admin akan mengonfirmasi status pesanan melalui nomor WhatsApp pemesan.</div>
-        ${order.status === "Menunggu Verifikasi" ? `<button class="btn full" data-order="${esc(order.id)}" data-order-action="complete">Lanjut ke Berhasil/Selesai</button>` : ""}
-        ${order.status === "Berhasil/Selesai" ? `<button class="btn full" data-order="${esc(order.id)}" data-order-action="done">Lihat Tiket Digital</button>` : ""}
+        <div class="summary"><h3>Ringkasan perjalanan</h3><div class="info-line"><span>Paket</span><strong>${esc(order.packageName)}</strong></div><div class="info-line"><span>Kategori</span><strong>${esc(item ? item.category : "—")}</strong></div><div class="info-line"><span>Tanggal kunjungan</span><strong>${formatDate(order.date)}</strong></div><div class="info-line"><span>Durasi</span><strong>${esc(item ? item.duration : "—")}</strong></div><div class="info-line"><span>Lokasi</span><strong>${esc(item ? item.location : "—")}</strong></div><div class="info-line"><span>Peserta</span><strong>${esc(order.participantText || `${order.adults} dewasa · ${order.children} anak`)} (${order.people} orang)</strong></div><div class="info-line"><span>Nama pemesan</span><strong>${esc(order.name)}</strong></div><div class="info-line"><span>No. WhatsApp</span><strong>${esc(order.phone)}</strong></div><div class="info-line"><span>Metode pembayaran</span><strong>${paymentMethod}</strong></div>${order.note ? `<div class="info-line"><span>Catatan</span><strong>${esc(order.note)}</strong></div>` : ""}<div class="summary-line total"><span>Total reservasi dari API</span><strong>${rupiah(order.total)}</strong></div></div>
+        <div class="notice">Status pesanan dibaca dari API. Selesaikan pembayaran sesuai petunjuk pengelola agar status dapat diperbarui.</div>
         <button class="btn outline full" data-action="home">Kembali ke beranda</button>
       </section>`;
     }
@@ -1116,7 +1178,6 @@
       state.name = name;
       state.phone = phone;
       state.note = app.querySelector("#booking-note").value.trim();
-      state.orderCode = `NL-CONTOH-${String(state.orders.length + 1).padStart(3, "0")}`;
       state.activeOrderId = null;
       return Boolean(form);
     }
@@ -1156,7 +1217,7 @@
         const selected = order && packages.find(item => item.id === order.packageId);
         if (selected) state.selectedPackage = selected;
         if (order) {
-          state.orderCode = order.id;
+          state.orderCode = order.code || order.id;
           state.date = order.date;
           state.name = order.name;
           state.phone = order.phone;
@@ -1166,22 +1227,7 @@
           state.payment = order.payment;
           state.paymentUploaded = order.status === "Menunggu Verifikasi";
         }
-        if (orderEl.dataset.orderAction === "pending") {
-          order.status = "Menunggu Verifikasi";
-          state.paymentUploaded = false;
-          state.orderTab = "processing";
-          showToast("Pesanan dipindahkan ke Diproses.");
-          navigate("orders");
-        } else if (orderEl.dataset.orderAction === "complete") {
-          order.status = "Berhasil/Selesai";
-          state.orderTab = "done";
-          showToast("Pesanan berhasil dikonfirmasi. Tiket digital tersedia.");
-          navigate("orders");
-        } else if (orderEl.dataset.orderAction === "done") {
-          navigate("success");
-        } else {
-          navigate("order-detail");
-        }
+        navigate("order-detail");
         return;
       }
       const orderTab = event.target.closest("[data-order-tab]");
@@ -1241,7 +1287,12 @@
           state.maxPrice = "";
           navigate("filter");
           break;
-        case "orders": navigate("orders"); break;
+        case "orders":
+          navigate("orders");
+          if (window.NativeAuth && typeof window.NativeAuth.postMessage === "function") {
+            window.NativeAuth.postMessage(JSON.stringify({ action: "load_bookings" }));
+          }
+          break;
         case "profile":
           navigate("profile");
           if (state.userName && window.NativeAuth && typeof window.NativeAuth.postMessage === "function") {
@@ -1286,12 +1337,42 @@
         }
         case "booking": state.adults = Math.max(1, state.adults); navigate("booking"); break;
         case "checkout":
-          if (validateBooking()) {
-            state.payment = "bank";
-            state.paymentFile = "";
-            state.paymentUploaded = false;
-            navigate("checkout");
+          if (state.usingSamplePackages) {
+            showToast("Paket contoh belum terdaftar di API; pemesanan tidak dapat dikirim.");
+            break;
           }
+          if (state.isSubmittingBooking || !validateBooking()) break;
+          if (!window.NativeAuth || typeof window.NativeAuth.postMessage !== "function") {
+            showToast("Fitur API hanya tersedia di aplikasi Nyaah Lembur.");
+            break;
+          }
+          state.isSubmittingBooking = true;
+          render();
+          const packageType = state.selectedPackage.pricingModel;
+          const participants = packageType === "umum"
+            ? [{ tipe_peserta: "umum", jumlah: totalPeople() }]
+            : [
+                { tipe_peserta: "dewasa", jumlah: state.adults },
+                { tipe_peserta: "anak", jumlah: state.children }
+              ];
+          const bookingIntent = JSON.stringify([
+            state.selectedPackage.id, state.date, participants,
+            state.name, state.phone, state.note
+          ]);
+          if (bookingIntent !== state.bookingIntent) {
+            state.bookingIntent = bookingIntent;
+            state.bookingIdempotencyKey = `booking-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+          }
+          window.NativeAuth.postMessage(JSON.stringify({
+            action: "create_booking",
+            package_id: state.selectedPackage.id,
+            visit_date: state.date,
+            participants,
+            name: state.name,
+            phone: state.phone,
+            note: state.note,
+            idempotency_key: state.bookingIdempotencyKey
+          }));
           break;
         case "payment-method": navigate("payment"); startTimer(); break;
         case "upload-payment":

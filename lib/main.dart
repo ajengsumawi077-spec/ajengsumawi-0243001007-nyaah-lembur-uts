@@ -289,6 +289,12 @@ class _NyaahLemburPageState extends State<NyaahLemburPage> {
       case 'load_user_data':
         await _loadBusinessUserData();
         return;
+      case 'load_bookings':
+        await _loadBusinessBookings();
+        return;
+      case 'create_booking':
+        await _createBusinessBooking(payload);
+        return;
       case 'save_profile':
         break;
       default:
@@ -333,6 +339,67 @@ class _NyaahLemburPageState extends State<NyaahLemburPage> {
       'window.__nativeProfileResult && window.__nativeProfileResult('
       '${jsonEncode(success)}, ${jsonEncode(responseMessage)}, '
       '${jsonEncode(profile)}, ${jsonEncode(home)});',
+    );
+  }
+
+  Future<void> _loadBusinessBookings() async {
+    var success = false;
+    var responseMessage = 'Pesanan belum dapat dimuat.';
+    List<Map<String, dynamic>> bookings = const [];
+    try {
+      bookings = await widget.auth.api.businessBookings();
+      success = true;
+      responseMessage = '';
+    } on ApiException catch (e) {
+      responseMessage = e.message;
+    } catch (_) {
+      responseMessage = 'Tidak dapat memuat pesanan dari server.';
+    }
+    if (!mounted) return;
+    await _controller.runJavaScript(
+      'window.__nativeBookingsLoaded && window.__nativeBookingsLoaded('
+      '${jsonEncode(success)}, ${jsonEncode(bookings)}, '
+      '${jsonEncode(responseMessage)});',
+    );
+  }
+
+  Future<void> _createBusinessBooking(Map<String, dynamic> payload) async {
+    var success = false;
+    var responseMessage = 'Pemesanan gagal. Coba lagi.';
+    Map<String, dynamic>? booking;
+    try {
+      final rawParticipants = payload['participants'];
+      if (rawParticipants is! List) {
+        throw const ApiException(
+          code: 'INVALID_BOOKING',
+          message: 'Data jumlah peserta tidak valid.',
+        );
+      }
+      final participants = rawParticipants
+          .whereType<Map>()
+          .map((item) => Map<String, dynamic>.from(item))
+          .toList();
+      booking = await widget.auth.api.createBusinessBooking(
+        packageId: payload['package_id'] as String? ?? '',
+        visitDate: payload['visit_date'] as String? ?? '',
+        participants: participants,
+        fullName: payload['name'] as String? ?? '',
+        whatsapp: payload['phone'] as String? ?? '',
+        note: payload['note'] as String?,
+        idempotencyKey: payload['idempotency_key'] as String? ?? '',
+      );
+      success = true;
+      responseMessage = 'Pesanan berhasil dicatat di API.';
+    } on ApiException catch (e) {
+      responseMessage = e.message;
+    } catch (_) {
+      responseMessage = 'Pesanan gagal dikirim. Periksa koneksi dan data.';
+    }
+    if (!mounted) return;
+    await _controller.runJavaScript(
+      'window.__nativeBookingResult && window.__nativeBookingResult('
+      '${jsonEncode(success)}, ${jsonEncode(responseMessage)}, '
+      '${jsonEncode(booking)});',
     );
   }
 
