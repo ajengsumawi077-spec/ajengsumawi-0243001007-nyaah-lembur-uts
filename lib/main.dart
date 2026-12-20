@@ -1,6 +1,10 @@
 import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:webview_flutter/webview_flutter.dart';
+import 'package:webview_flutter_android/webview_flutter_android.dart';
 import 'auth/auth_controller.dart';
 import 'auth/models.dart';
 
@@ -56,6 +60,11 @@ class NyaahLemburPage extends StatefulWidget {
 }
 
 class _NyaahLemburPageState extends State<NyaahLemburPage> {
+  static const _filePicker = MethodChannel('id.nyaahlembur/payment_file_picker');
+  String? _paymentProofPath;
+  String? _paymentProofFilename;
+  String? _paymentProofMime;
+  int _paymentProofSize = 0;
   late final WebViewController _controller;
   bool _isLoading = true;
   String? _errorMessage;
@@ -223,6 +232,33 @@ class _NyaahLemburPageState extends State<NyaahLemburPage> {
             },
           ),
         );
+      if (_controller.platform is AndroidWebViewController) {
+        (_controller.platform as AndroidWebViewController).setOnShowFileSelector(
+          (params) async {
+            try {
+              final picked = await _filePicker.invokeMapMethod<String, dynamic>('pickPaymentProof');
+              if (picked == null) return <String>[];
+              final previousPath = _paymentProofPath;
+              if (previousPath != null) {
+                try {
+                  await File(previousPath).delete();
+                } on Object {
+                  // The previous cache file can already have been removed after upload.
+                }
+              }
+              _paymentProofPath = picked['path'] as String?;
+              _paymentProofFilename = picked['filename'] as String?;
+              _paymentProofMime = picked['mime'] as String?;
+              _paymentProofSize = (picked['size'] as num?)?.toInt() ?? 0;
+              final uri = picked['uri'] as String?;
+              return uri == null ? <String>[] : <String>[uri];
+            } on Object catch (e) {
+              debugPrint('Pemilih bukti pembayaran gagal: $e');
+              return <String>[];
+            }
+          },
+        );
+      }
       _controller.loadFlutterAsset('nyaah-lembur.html');
     } catch (e) {
       setState(() {
@@ -251,6 +287,86 @@ class _NyaahLemburPageState extends State<NyaahLemburPage> {
         'false, [], [], ${jsonEncode('Tidak dapat memuat kategori dan paket.')});',
       );
     }
+  }
+
+  Future<void> _loadPaymentInstructions(String bookingId) async {
+    var success = false;
+    var message = 'Instruksi pembayaran belum dapat dimuat.';
+    Map<String, dynamic>? data;
+    try {
+      data = await widget.auth.api.businessPaymentInstructions(bookingId);
+      success = true;
+      message = '';
+    } on ApiException catch (e) {
+      message = e.message;
+    } catch (_) {
+      message = 'Tidak dapat memuat instruksi pembayaran dari server.';
+    }
+    if (!mounted) return;
+    await _controller.runJavaScript(
+      'window.__nativePaymentInstructions && window.__nativePaymentInstructions('
+      '${jsonEncode(bookingId)}, ${jsonEncode(success)}, '
+      '${jsonEncode(data)}, ${jsonEncode(message)});',
+    );
+  }
+
+  Future<void> _uploadBusinessPaymentProof(Map<String, dynamic> payload) async {
+    var success = false;
+    var message = 'Bukti pembayaran gagal dikirim.';
+    Map<String, dynamic>? result;
+    try {
+      final path = _paymentProofPath;
+      final filename = _paymentProofFilename;
+      final mime = _paymentProofMime;
+      if (path == null || filename == null || mime == null || _paymentProofSize <= 0) {
+        throw const ApiException(
+          code: 'INVALID_PROOF',
+          message: 'Pilih berkas bukti transfer terlebih dahulu.',
+        );
+      }
+      if (!['image/jpeg', 'image/png', 'application/pdf'].contains(mime)) {
+        throw const ApiException(code: 'INVALID_PROOF', message: 'Pilih berkas JPG, PNG, atau PDF.');
+      }
+      final bytes = await File(path).readAsBytes();
+      if (bytes.isEmpty || bytes.length > 5 * 1024 * 1024) {
+        throw const ApiException(code: 'INVALID_PROOF', message: 'Ukuran berkas maksimal 5 MB.');
+      }
+      result = await widget.auth.api.uploadBusinessPaymentProof(
+        bookingId: payload['booking_id'] as String? ?? '',
+        bytes: Uint8List.fromList(bytes),
+        filename: filename,
+        mimeType: mime,
+        idempotencyKey: payload['idempotency_key'] as String? ?? '',
+      );
+      success = true;
+      message = 'Bukti berhasil dikirim. Pesanan menunggu verifikasi admin.';
+      await File(path).delete().catchError((_) => File(path));
+      _paymentProofPath = null;
+      _paymentProofFilename = null;
+      _paymentProofMime = null;
+      _paymentProofSize = 0;
+    } on ApiException catch (e) {
+      message = e.message;
+    } catch (_) {
+      message = 'Bukti pembayaran gagal diproses. Periksa berkas lalu coba lagi.';
+    }
+    if (!mounted) return;
+    await _controller.runJavaScript(
+      'window.__nativePaymentProofResult && window.__nativePaymentProofResult('
+      '${jsonEncode(success)}, ${jsonEncode(message)}, ${jsonEncode(result)});',
+    );
+  }
+
+  Future<void> _notifyPaymentProofSelected(Map<String, dynamic> payload) async {
+    final valid = _paymentProofPath != null &&
+        _paymentProofSize > 0 &&
+        _paymentProofSize <= 5 * 1024 * 1024 &&
+        ['image/jpeg', 'image/png', 'application/pdf'].contains(_paymentProofMime);
+    await _controller.runJavaScript(
+      'window.__nativePaymentFileSelected && window.__nativePaymentFileSelected('
+      '${jsonEncode(valid)}, ${jsonEncode(valid ? '' : 'Pilih JPG, PNG, atau PDF maksimal 5 MB.')}, '
+      '${jsonEncode(_paymentProofFilename)}, ${jsonEncode(_paymentProofMime)});',
+    );
   }
 
   Future<void> _loadBusinessUserData() async {
@@ -297,6 +413,16 @@ class _NyaahLemburPageState extends State<NyaahLemburPage> {
         return;
       case 'create_booking':
         await _createBusinessBooking(payload);
+        return;
+      case 'load_payment_instructions':
+        final bookingId = payload['booking_id'] as String? ?? '';
+        if (bookingId.isNotEmpty) await _loadPaymentInstructions(bookingId);
+        return;
+      case 'upload_payment_proof':
+        await _uploadBusinessPaymentProof(payload);
+        return;
+      case 'payment_proof_selected':
+        await _notifyPaymentProofSelected(payload);
         return;
       case 'save_profile':
         break;

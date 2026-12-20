@@ -574,6 +574,13 @@
       phone: "",
       note: "",
       payment: "bank",
+      paymentDetails: null,
+      paymentDetailsError: "",
+      paymentProofReady: false,
+      paymentProofMime: "",
+      paymentProofFilename: "",
+      paymentProofUploading: false,
+      paymentProofIdempotencyKey: "",
       authMode: "login",
       userName: "",
       apiProfile: null,
@@ -653,6 +660,43 @@
         if (["detail", "booking"].includes(state.screen)) render();
       }
     };
+    window.__nativePaymentInstructions = (bookingId, success, data, message) => {
+      if (bookingId !== state.activeOrderId) return;
+      state.paymentDetails = success ? data : null;
+      state.paymentDetailsError = success ? "" : (message || "Instruksi pembayaran belum dapat dimuat.");
+      if (state.screen === "payment") render();
+    };
+    window.__nativePaymentProofResult = (success, message, result) => {
+      state.paymentProofUploading = false;
+      if (!success) { showToast(message || "Bukti pembayaran gagal dikirim."); render(); return; }
+      const order = currentOrder();
+      if (order) {
+        order.payment = "bank";
+        order.status = "Menunggu Verifikasi";
+      }
+      state.paymentUploaded = true;
+      state.paymentProofReady = false;
+      state.paymentProofFilename = "";
+      state.paymentProofMime = "";
+      state.orderTab = "processing";
+      showToast(message || "Bukti pembayaran terkirim.");
+      navigate("orders");
+      if (window.NativeAuth && typeof window.NativeAuth.postMessage === "function") {
+        window.NativeAuth.postMessage(JSON.stringify({ action: "load_bookings" }));
+      }
+    };
+    window.__nativePaymentFileSelected = (success, message, filename, mime) => {
+      state.paymentProofReady = Boolean(success);
+      if (success) {
+        state.paymentProofFilename = filename || state.paymentProofFilename;
+        state.paymentProofMime = mime || state.paymentProofMime;
+      }
+      if (!success) {
+        state.paymentProofFilename = "";
+        showToast(message || "Berkas bukti tidak dapat digunakan.");
+      }
+      if (state.screen === "payment") render();
+    };
     window.__nativeUserDataLoaded = (profile, home, message) => {
       if (profile) {
         state.apiProfile = profile;
@@ -724,8 +768,14 @@
       state.activeOrderId = order.id;
       state.orderCode = order.code;
       state.orderTab = "pending";
+      state.payment = "bank";
+      state.paymentDetails = null;
+      state.paymentDetailsError = "";
       showToast(message || "Pesanan berhasil dicatat di API.");
-      navigate("orders");
+      navigate("payment");
+      if (window.NativeAuth && typeof window.NativeAuth.postMessage === "function") {
+        window.NativeAuth.postMessage(JSON.stringify({ action: "load_payment_instructions", booking_id: order.id }));
+      }
     };
     window.__nativeProfileResult = (success, message, profile, home) => {
       if (profile) {
@@ -960,26 +1010,24 @@
       </section>`;
     }
     function renderPayment() {
-      const transfer = state.payment === "bank";
-      if (!transfer) return `${backButton("Pembayaran digital")}<section class="page center">
-        <div class="account-box"><h2>${state.payment.toUpperCase()}</h2><div class="qr" role="img" aria-label="Kode QR contoh, tidak dapat digunakan untuk pembayaran"><span></span></div><p class="helper-note">Kode pembayaran contoh · tidak dapat digunakan untuk transaksi.</p><div class="summary-line total"><span>Total bayar</span><strong>${rupiah(totalPrice())}</strong></div></div>
-        <div class="notice">Pembayaran digital hanya simulasi dalam prototipe ini.</div>
-        <button class="btn full" data-action="submit-payment">Konfirmasi Pembayaran Simulasi</button></section>`;
+      const payment = state.paymentDetails;
+      if (!payment) return `${backButton("Instruksi pembayaran")}<section class="page">${state.paymentDetailsError ? `<div class="notice">${esc(state.paymentDetailsError)}</div><button class="btn full" data-action="retry-payment-instructions">Coba muat lagi</button>` : `<div class="empty"><h3>Memuat instruksi transfer…</h3><p>Instruksi pembayaran sedang diambil dari API.</p></div>`}</section>`;
       return `${backButton("Instruksi transfer bank")}<section class="page">
-        <div class="notice"><strong>Menunggu Pembayaran</strong><br>${esc(state.orderCode || "NL-CONTOH-001")} · ${state.selectedPackage.name}</div>
-        <div class="countdown"><span class="eyebrow">BATAS WAKTU BAYAR · CONTOH</span><strong id="timer">00:29:59</strong></div>
-        <div class="account-box"><div class="bank-name">Tujuan transfer · placeholder</div><h3 style="margin-top:8px">[BANK BNI]</h3>
-          <div class="account-number"><span>[NOMOR REKENING]</span><button class="copy-btn" data-copy="[NOMOR REKENING]">Salin Nomor Rekening</button></div>
-          <div class="summary-line total"><span>Total bayar · contoh</span><strong>${rupiah(totalPrice())}</strong></div>
+        <div class="notice"><strong>Status: ${esc(payment.status || "menunggu_pembayaran")}</strong><br>${esc(state.orderCode || "")} · ${esc(currentOrder()?.packageName || "Paket wisata")}</div>
+        ${payment.remaining_seconds > 0 ? `<div class="countdown"><span class="eyebrow">SISA WAKTU PEMBAYARAN</span><strong>${Math.floor(payment.remaining_seconds / 60)} menit</strong></div>` : ""}
+        <div class="account-box"><div class="bank-name">Transfer bank</div><h3 style="margin-top:8px">${esc(payment.bank || "Bank tujuan")}</h3>
+          <div class="account-number"><span>${esc(payment.nomor_rekening || "Rekening belum tersedia")}</span>${payment.nomor_rekening ? `<button class="copy-btn" data-copy="${esc(payment.nomor_rekening)}">Salin nomor rekening</button>` : ""}</div>
+          <p class="helper-note">Atas nama ${esc(payment.atas_nama || "—")}</p>
+          <div class="summary-line total"><span>Total dari API</span><strong>${rupiah(Number(payment.total || 0))}</strong></div>
         </div>
         <div class="form-card"><h3>Langkah pembayaran</h3><ol class="instruction-list">
-          <li>Buka aplikasi bank atau layanan transfer Anda.</li><li>Pilih transfer ke bank tujuan dan masukkan rekening di atas.</li>
-          <li>Masukkan tepat ${rupiah(totalPrice())}, lalu konfirmasi pembayaran.</li><li>Bukti transfer boleh diunggah, tetapi Anda tetap bisa lanjut tanpa berkas.</li>
+          <li>Lakukan transfer melalui bank sesuai rekening di atas.</li><li>Transfer tepat ${rupiah(Number(payment.total || 0))}.</li>
+          <li>Setelah transfer sungguhan berhasil, pilih bukti transfer untuk dikirim ke admin.</li>
         </ol></div>
-        <div class="field"><label for="payment-proof">Bukti transfer (opsional)</label><label class="upload file-picker" for="payment-proof"><input id="payment-proof" type="file" accept="image/*"><span class="file-picker-button">Pilih berkas</span><span id="proof-label">${state.paymentFile ? esc(state.paymentFile) : "Belum ada berkas"}</span></label></div>
-        <button class="btn full" data-action="upload-payment">Unggah Bukti Transfer (Opsional)</button>
-        <div class="form-card"><h3>Status pesanan</h3><strong>${state.paymentUploaded ? "Menunggu Verifikasi" : "Menunggu Pembayaran"}</strong><p class="helper-note">${state.paymentUploaded ? "Bukti diterima. Admin akan memeriksa pembayaran." : "Anda dapat melanjutkan tanpa mengunggah bukti transfer."} Pantau status di Pesanan Saya. Tiket belum tersedia.</p></div>
-        <div class="sticky-action"><button class="btn full" data-action="check-payment">Konfirmasi dan Lanjut ke Diproses</button></div>
+        <div class="field"><label for="payment-proof">Bukti transfer (JPG, PNG, atau PDF; maksimal 5 MB)</label><label class="upload file-picker" for="payment-proof"><input id="payment-proof" type="file" accept="image/jpeg,image/png,application/pdf"><span class="file-picker-button">Pilih berkas</span><span id="proof-label">${state.paymentProofFilename ? esc(state.paymentProofFilename) : "Belum ada berkas"}</span></label></div>
+        <button class="btn full" data-action="upload-payment-proof" ${!state.paymentProofReady || state.paymentProofUploading || !payment.can_upload_proof ? "disabled" : ""}>${state.paymentProofUploading ? "Mengirim bukti…" : "Kirim bukti transfer"}</button>
+        <p class="helper-note">Pengiriman bukti mengubah status pesanan menjadi menunggu verifikasi. Jangan unggah bukti simulasi sebagai pembayaran sungguhan.</p>
+        <button class="btn outline full" data-action="orders" style="margin-top:12px">Kembali ke Pesanan Saya</button>
       </section>`;
     }
     function renderSuccess() {
@@ -1067,7 +1115,8 @@
         <div class="status-card"><div class="status-top"><div><div class="eyebrow">NOMOR PESANAN</div><h3 style="margin:5px 0 0">${esc(order.code || order.id)}</h3></div><span class="status-pill">${esc(order.status)}</span></div>
         <div class="progress"><span class="dot done">✓</span><span class="progress-track"></span><span class="dot done">✓</span><span class="progress-track"></span><span class="dot ${order.status === "Berhasil/Selesai" ? "done" : ""}">${order.status === "Berhasil/Selesai" ? "✓" : "3"}</span></div><div class="order-meta"><span>Dipesan</span><span>Pembayaran</span><span>Konfirmasi</span></div></div>
         <div class="summary"><h3>Ringkasan perjalanan</h3><div class="info-line"><span>Paket</span><strong>${esc(order.packageName)}</strong></div><div class="info-line"><span>Kategori</span><strong>${esc(item ? item.category : "—")}</strong></div><div class="info-line"><span>Tanggal kunjungan</span><strong>${formatDate(order.date)}</strong></div><div class="info-line"><span>Durasi</span><strong>${esc(item ? item.duration : "—")}</strong></div><div class="info-line"><span>Lokasi</span><strong>${esc(item ? item.location : "—")}</strong></div><div class="info-line"><span>Peserta</span><strong>${esc(order.participantText || `${order.adults} dewasa · ${order.children} anak`)} (${order.people} orang)</strong></div><div class="info-line"><span>Nama pemesan</span><strong>${esc(order.name)}</strong></div><div class="info-line"><span>No. WhatsApp</span><strong>${esc(order.phone)}</strong></div><div class="info-line"><span>Metode pembayaran</span><strong>${paymentMethod}</strong></div>${order.note ? `<div class="info-line"><span>Catatan</span><strong>${esc(order.note)}</strong></div>` : ""}<div class="summary-line total"><span>Total reservasi dari API</span><strong>${rupiah(order.total)}</strong></div></div>
-        <div class="notice">Status pesanan dibaca dari API. Selesaikan pembayaran sesuai petunjuk pengelola agar status dapat diperbarui.</div>
+        <div class="notice">Status pesanan dibaca dari API. Pembayaran yang tersedia adalah transfer bank dan perlu diverifikasi admin.</div>
+        ${order.status === "Menunggu Pembayaran" && order.fromApi ? `<button class="btn full" data-order="${esc(order.id)}" data-order-action="pay">Lihat instruksi transfer</button>` : ""}
         <button class="btn outline full" data-action="home">Kembali ke beranda</button>
       </section>`;
     }
@@ -1210,10 +1259,15 @@
       if (event.target.id === "payment-proof") {
         const file = event.target.files && event.target.files[0];
         if (!file) return;
-        if (!file.type.startsWith("image/")) { showToast("Unggah file gambar berformat JPG atau PNG."); event.target.value = ""; return; }
         if (file.size > 5 * 1024 * 1024) { showToast("Ukuran file maksimal 5 MB."); event.target.value = ""; return; }
-        state.paymentFile = file.name;
-        app.querySelector("#proof-label").textContent = file.name;
+          state.paymentProofReady = false;
+          state.paymentProofMime = "";
+          state.paymentProofIdempotencyKey = `proof-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+          app.querySelector("#proof-label").textContent = "Memeriksa berkas…";
+          window.NativeAuth.postMessage(JSON.stringify({
+            action: "payment_proof_selected",
+            filename: file.name
+          }));
       }
     });
     app.addEventListener("change", event => {
@@ -1242,6 +1296,7 @@
       if (orderEl) {
         state.activeOrderId = orderEl.dataset.order;
         const order = currentOrder();
+        if (!order) return;
         const selected = order && packages.find(item => item.id === order.packageId);
         if (selected) state.selectedPackage = selected;
         if (order) {
@@ -1254,6 +1309,13 @@
           state.note = order.note || "";
           state.payment = order.payment;
           state.paymentUploaded = order.status === "Menunggu Verifikasi";
+        }
+        if (orderEl.dataset.orderAction === "pay" && order.status === "Menunggu Pembayaran") {
+          state.paymentDetails = null;
+          state.paymentDetailsError = "";
+          navigate("payment");
+          window.NativeAuth.postMessage(JSON.stringify({ action: "load_payment_instructions", booking_id: order.id }));
+          return;
         }
         navigate("order-detail");
         return;
@@ -1406,6 +1468,26 @@
           }));
           break;
         case "payment-method": navigate("payment"); startTimer(); break;
+        case "retry-payment-instructions":
+          state.paymentDetailsError = "";
+          render();
+          if (state.activeOrderId) window.NativeAuth.postMessage(JSON.stringify({ action: "load_payment_instructions", booking_id: state.activeOrderId }));
+          break;
+        case "upload-payment-proof":
+          if (!state.paymentProofReady || !state.activeOrderId || state.paymentProofUploading) {
+            showToast("Pilih bukti transfer terlebih dahulu.");
+            break;
+          }
+          state.paymentProofUploading = true;
+          render();
+          window.NativeAuth.postMessage(JSON.stringify({
+            action: "upload_payment_proof",
+            booking_id: state.activeOrderId,
+            filename: state.paymentProofFilename,
+            mime: state.paymentProofMime,
+            idempotency_key: state.paymentProofIdempotencyKey
+          }));
+          break;
         case "upload-payment":
           if (!state.paymentFile) {
             showToast("Pilih bukti transfer terlebih dahulu.");

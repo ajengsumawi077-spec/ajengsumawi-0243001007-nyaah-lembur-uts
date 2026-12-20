@@ -15,6 +15,8 @@ dependencies:
   flutter_secure_storage: ^9.2.2
   google_sign_in: ^6.2.2
   http: ^1.2.2
+  http_parser: ^4.1.2
+  webview_flutter_android: ^3.16.3
 
 dev_dependencies:
   flutter_test:

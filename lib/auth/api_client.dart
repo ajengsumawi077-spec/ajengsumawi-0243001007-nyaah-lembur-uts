@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
+import 'package:http_parser/http_parser.dart';
 
 import '../config.dart';
 import 'models.dart';
@@ -83,6 +85,97 @@ class ApiClient {
       baseUrl: _businessBase,
     );
     return data!;
+  }
+
+  /// Instruksi transfer bank untuk pesanan milik pengguna.
+  Future<Map<String, dynamic>> businessPaymentInstructions(String bookingId) async {
+    _requireBusinessBase();
+    final data = await authed((access) => _send(
+          'GET',
+          '/bookings/$bookingId/payment',
+          baseUrl: _businessBase,
+          accessToken: access,
+        ));
+    return data!;
+  }
+
+  /// Unggah bukti transfer. Server akan mengubah status pesanan ke diproses.
+  Future<Map<String, dynamic>> uploadBusinessPaymentProof({
+    required String bookingId,
+    required Uint8List bytes,
+    required String filename,
+    required String mimeType,
+    required String idempotencyKey,
+  }) async {
+    _requireBusinessBase();
+    final data = await authed((access) => _uploadPaymentProof(
+          bookingId: bookingId,
+          bytes: bytes,
+          filename: filename,
+          mimeType: mimeType,
+          accessToken: access,
+          idempotencyKey: idempotencyKey,
+        ));
+    return data!;
+  }
+
+  Future<Map<String, dynamic>?> _uploadPaymentProof({
+    required String bookingId,
+    required Uint8List bytes,
+    required String filename,
+    required String mimeType,
+    required String idempotencyKey,
+    String? accessToken,
+  }) async {
+    final req = http.MultipartRequest(
+      'POST',
+      Uri.parse('$_businessBase/bookings/$bookingId/payment-proof'),
+    )
+      ..headers['Accept'] = 'application/json'
+      ..headers['Idempotency-Key'] = idempotencyKey;
+    if (accessToken != null) req.headers['Authorization'] = 'Bearer $accessToken';
+    final parts = mimeType.split('/');
+    req.files.add(http.MultipartFile.fromBytes(
+      'bukti',
+      bytes,
+      filename: filename,
+      contentType: parts.length == 2 ? MediaType(parts[0], parts[1]) : null,
+    ));
+
+    http.Response res;
+    try {
+      res = await http.Response.fromStream(await _http.send(req).timeout(_timeout))
+          .timeout(_timeout);
+    } on Object {
+      throw const ApiException(
+        code: ApiException.network,
+        message: 'Bukti pembayaran tidak dapat dikirim ke server.',
+      );
+    }
+    Map<String, dynamic>? json;
+    try {
+      json = jsonDecode(utf8.decode(res.bodyBytes)) as Map<String, dynamic>;
+    } on Object {
+      json = null;
+    }
+    if (res.statusCode >= 200 && res.statusCode < 300) {
+      final data = json?['data'];
+      if (data is Map<String, dynamic>) return data;
+      throw ApiException(
+        code: 'BAD_RESPONSE',
+        message: 'Respons unggah bukti tidak dikenali.',
+        status: res.statusCode,
+      );
+    }
+    final err = json?['error'];
+    throw ApiException(
+      code: err is Map ? (err['code'] as String? ?? 'UNKNOWN') : 'UNKNOWN',
+      message: err is Map
+          ? (err['message'] as String? ?? 'Bukti pembayaran ditolak.')
+          : 'Bukti pembayaran ditolak.',
+      status: res.statusCode,
+      requestId: json?['request_id'] as String?,
+    );
   }
 
   /// Beranda personal; memerlukan access token dari Auth Service.
