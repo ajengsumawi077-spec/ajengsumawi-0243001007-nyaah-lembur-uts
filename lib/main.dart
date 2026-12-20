@@ -286,6 +286,9 @@ class _NyaahLemburPageState extends State<NyaahLemburPage> {
       case 'load_catalog':
         await _loadBusinessCatalog();
         return;
+      case 'load_package_detail':
+        await _loadBusinessPackageDetail(payload);
+        return;
       case 'load_user_data':
         await _loadBusinessUserData();
         return;
@@ -360,6 +363,29 @@ class _NyaahLemburPageState extends State<NyaahLemburPage> {
       'window.__nativeBookingsLoaded && window.__nativeBookingsLoaded('
       '${jsonEncode(success)}, ${jsonEncode(bookings)}, '
       '${jsonEncode(responseMessage)});',
+    );
+  }
+
+  Future<void> _loadBusinessPackageDetail(Map<String, dynamic> payload) async {
+    final packageId = payload['package_id'] as String? ?? '';
+    if (packageId.isEmpty) return;
+    var success = false;
+    var responseMessage = 'Detail paket belum dapat dimuat.';
+    Map<String, dynamic>? detail;
+    try {
+      detail = await widget.auth.api.businessPackageDetail(packageId);
+      success = true;
+      responseMessage = '';
+    } on ApiException catch (e) {
+      responseMessage = e.message;
+    } catch (_) {
+      responseMessage = 'Tidak dapat memuat detail paket dari server.';
+    }
+    if (!mounted) return;
+    await _controller.runJavaScript(
+      'window.__nativePackageDetailsLoaded && window.__nativePackageDetailsLoaded('
+      '${jsonEncode(packageId)}, ${jsonEncode(success)}, '
+      '${jsonEncode(detail)}, ${jsonEncode(responseMessage)});',
     );
   }
 

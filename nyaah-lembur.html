@@ -602,12 +602,15 @@
     const apiPackageToUi = item => {
       const category = item.category && typeof item.category === "object" ? item.category.nama : item.category;
       const prices = Array.isArray(item.prices) ? item.prices : [];
-      const adult = prices.find(price => price.tipe_peserta === "dewasa")?.harga ?? item.harga_mulai ?? 0;
+      const adult = prices.find(price => price.tipe_peserta === "dewasa")?.harga
+        ?? prices.find(price => price.tipe_peserta === "umum")?.harga
+        ?? item.harga_mulai ?? 0;
       const childPrice = prices.find(price => price.tipe_peserta === "anak")?.harga;
       return {
         id: item.id,
         name: item.nama || "Paket wisata",
         pricingModel: item.pricing_model || "dewasa_anak",
+        packageDetailsLoaded: Array.isArray(item.prices) && Boolean(item.pricing_model),
         category: category || "Wisata",
         duration: item.durasi_label || "Durasi dikonfirmasi",
         location: item.meeting_point?.alamat || village,
@@ -632,6 +635,22 @@
       state.apiCatalogError = "";
       state.selectedPackage = packages[0] || null;
       if (["home", "packages", "filter"].includes(state.screen)) render();
+    };
+    window.__nativePackageDetailsLoaded = (packageId, success, detail, message) => {
+      const packageItem = packages.find(item => item.id === packageId);
+      if (!success || !detail || !packageItem) {
+        if (state.selectedPackage?.id === packageId) showToast(message || "Detail paket gagal dimuat.");
+        return;
+      }
+      Object.assign(packageItem, apiPackageToUi(detail));
+      if (state.selectedPackage?.id === packageId) {
+        state.selectedPackage = packageItem;
+        if (packageItem.pricingModel === "umum") {
+          state.adults = Math.max(1, state.adults + state.children);
+          state.children = 0;
+        }
+        if (["detail", "booking"].includes(state.screen)) render();
+      }
     };
     window.__nativeUserDataLoaded = (profile, home, message) => {
       if (profile) {
@@ -886,15 +905,13 @@
         <h1>${item.name}</h1><p class="lede">${item.description}</p>
         <div class="detail-info">
           <div class="form-card"><h3>Tentang paket</h3><p class="lede">${about}</p></div>
-          <div class="form-card"><h3>Harga peserta ·</h3>
-            <div class="info-line"><span>Dewasa / orang</span><strong>${rupiah(item.adult)}</strong></div>
-            <div class="info-line"><span>Anak / orang</span><strong>${rupiah(item.child)}</strong></div>
-            <p class="helper-note">Contoh kategori anak: usia 3–12 tahun.</p>
+          <div class="form-card"><h3>Harga peserta</h3>
+            ${item.pricingModel === "umum" ? `<div class="info-line"><span>Umum / peserta</span><strong>${rupiah(item.adult)}</strong></div>` : `<div class="info-line"><span>Dewasa / orang</span><strong>${rupiah(item.adult)}</strong></div><div class="info-line"><span>Anak / orang</span><strong>${rupiah(item.child)}</strong></div><p class="helper-note">Contoh kategori anak: usia 3–12 tahun.</p>`}
           </div>
           <div class="form-card"><h3>Fasilitas ·</h3><ul class="facility-list">${(item.facilities || ["Pendamping kegiatan", "Aktivitas sesuai paket", "Area istirahat"]).map(value => `<li>${value}</li>`).join("")}</ul></div>
           ${item.schedule ? `<div class="form-card"><h3>Rincian kegiatan</h3>${item.schedule.map(value => `<p class="helper-note">${value}</p>`).join("")}</div>` : ""}
         </div>
-        <div class="detail-bottom"><div class="info-line"><strong>Mulai / dewasa · contoh</strong><strong>${rupiah(item.adult)}</strong></div><button class="btn full" data-action="booking">Pesan Sekarang / Booking</button></div>
+        <div class="detail-bottom"><div class="info-line"><strong>Mulai / peserta</strong><strong>${rupiah(item.adult)}</strong></div>${!item.packageDetailsLoaded ? `<p class="helper-note">Mengambil harga paket lengkap dari API…</p>` : ""}<button class="btn full" data-action="booking" ${state.usingSamplePackages || !item.packageDetailsLoaded ? "disabled" : ""}>Pesan Sekarang</button></div>
       </section>`;
     }
     function renderBooking() {
@@ -903,8 +920,8 @@
         <div class="selected-package"><h3>${item.name}</h3><p>${item.category} · ${item.duration}<br>${item.location}</p></div>
         <div class="field"><label for="visit-date">Tanggal kunjungan *</label><input id="visit-date" type="date" min="${localToday()}" value="${esc(state.date)}" required></div>
         <div class="form-card"><h3>Jumlah peserta *</h3>
-          <div class="quantity"><div><strong>Dewasa</strong><small>${rupiah(item.adult)} / orang · contoh</small></div><div class="stepper"><button data-qty="adults" data-delta="-1" aria-label="Kurangi dewasa">−</button><output>${state.adults}</output><button data-qty="adults" data-delta="1" aria-label="Tambah dewasa">+</button></div></div>
-          <div class="quantity"><div><strong>Anak (3–12 tahun)</strong><small>${rupiah(item.child)} / orang · contoh</small></div><div class="stepper"><button data-qty="children" data-delta="-1" aria-label="Kurangi anak">−</button><output>${state.children}</output><button data-qty="children" data-delta="1" aria-label="Tambah anak">+</button></div></div>
+          ${item.pricingModel === "umum" ? `<div class="quantity"><div><strong>Peserta</strong><small>${rupiah(item.adult)} / orang</small></div><div class="stepper"><button data-qty="adults" data-delta="-1" aria-label="Kurangi peserta">−</button><output>${state.adults}</output><button data-qty="adults" data-delta="1" aria-label="Tambah peserta">+</button></div></div>` : `<div class="quantity"><div><strong>Dewasa</strong><small>${rupiah(item.adult)} / orang</small></div><div class="stepper"><button data-qty="adults" data-delta="-1" aria-label="Kurangi dewasa">−</button><output>${state.adults}</output><button data-qty="adults" data-delta="1" aria-label="Tambah dewasa">+</button></div></div>
+          <div class="quantity"><div><strong>Anak (3–12 tahun)</strong><small>${rupiah(item.child)} / orang</small></div><div class="stepper"><button data-qty="children" data-delta="-1" aria-label="Kurangi anak">−</button><output>${state.children}</output><button data-qty="children" data-delta="1" aria-label="Tambah anak">+</button></div></div>`}
           <p class="helper-note">Total ${totalPeople()} peserta · minimal 1 orang</p>
         </div>
         <h2 style="margin-top:20px">Data pemesan</h2>
@@ -919,10 +936,10 @@
     function renderSummary() {
       const adultTotal = state.adults * state.selectedPackage.adult;
       const childTotal = state.children * state.selectedPackage.child;
-      return `<div class="summary"><h3>Rincian biaya · contoh</h3>
-        <div class="summary-line"><span>${state.adults} dewasa × ${rupiah(state.selectedPackage.adult)}</span><strong>${rupiah(adultTotal)}</strong></div>
-        <div class="summary-line"><span>${state.children} anak × ${rupiah(state.selectedPackage.child)}</span><strong>${rupiah(childTotal)}</strong></div>
-        <div class="summary-line"><span>Biaya layanan</span><strong>${rupiah(0)}</strong></div>
+      return `<div class="summary"><h3>Rincian biaya dari data paket API</h3>
+        <div class="summary-line"><span>${state.selectedPackage.pricingModel === "umum" ? `${state.adults} peserta` : `${state.adults} dewasa`} × ${rupiah(state.selectedPackage.adult)}</span><strong>${rupiah(adultTotal)}</strong></div>
+        ${state.selectedPackage.pricingModel === "umum" ? "" : `<div class="summary-line"><span>${state.children} anak × ${rupiah(state.selectedPackage.child)}</span><strong>${rupiah(childTotal)}</strong></div>`}
+        <div class="summary-line"><span>Biaya layanan dihitung server</span><strong>Sesuai API</strong></div>
         <div class="summary-line total"><span>Total bayar</span><strong>${rupiah(totalPrice())}</strong></div></div>`;
     }
     function renderCheckout() {
@@ -1208,6 +1225,17 @@
       if (packageEl) {
         state.selectedPackage = packages.find(item => item.id === packageEl.dataset.package);
         navigate("detail");
+        if (
+          state.selectedPackage &&
+          !state.selectedPackage.packageDetailsLoaded &&
+          !state.usingSamplePackages &&
+          window.NativeAuth && typeof window.NativeAuth.postMessage === "function"
+        ) {
+          window.NativeAuth.postMessage(JSON.stringify({
+            action: "load_package_detail",
+            package_id: state.selectedPackage.id
+          }));
+        }
         return;
       }
       const orderEl = event.target.closest("[data-order]");

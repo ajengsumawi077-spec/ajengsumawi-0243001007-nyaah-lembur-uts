@@ -74,6 +74,17 @@ class ApiClient {
     return _items(data);
   }
 
+  /// Detail paket diperlukan untuk membaca model harga dan jenis peserta.
+  Future<Map<String, dynamic>> businessPackageDetail(String packageId) async {
+    _requireBusinessBase();
+    final data = await _send(
+      'GET',
+      '/packages/$packageId',
+      baseUrl: _businessBase,
+    );
+    return data!;
+  }
+
   /// Beranda personal; memerlukan access token dari Auth Service.
   Future<Map<String, dynamic>> businessHome() async {
     _requireBusinessBase();
