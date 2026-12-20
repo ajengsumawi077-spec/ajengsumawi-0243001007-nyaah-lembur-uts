@@ -625,6 +625,7 @@
     window.__nativeCatalogLoaded = (success, categoryData, packageData, message) => {
       if (!success) {
         state.apiCatalogError = message || "Data katalog belum dapat dimuat.";
+        if (["home", "packages", "filter"].includes(state.screen)) render();
         return;
       }
       categories = (categoryData || []).map(item => item.nama).filter(Boolean);
@@ -869,7 +870,7 @@
       const featured = recommended[0] || packages[0];
       return `${screenHeader("Beranda")}<section class="page home-page">
         <div class="greeting"><h2>${esc(greeting)}</h2><p class="lede">Desa Purwabakti, Pamijahan</p></div>
-        ${state.usingSamplePackages ? `<div class="notice">Paket yang tampil adalah data contoh. Server API belum menyediakan paket aktif.</div>` : ""}
+        ${state.usingSamplePackages ? `<div class="notice">${state.apiCatalogError ? `Data katalog belum dapat dimuat: ${esc(state.apiCatalogError)}` : "Paket yang tampil adalah data contoh. Server API belum menyediakan paket aktif."}</div>` : ""}
         <div class="recommendation"><div class="eyebrow">REKOMENDASI NYAAH LEMBUR</div><h2>Temukan pengalaman desa pilihan</h2><p class="lede">Pilih paket yang sesuai dengan rencana kunjungan Anda.</p><button class="btn outline" data-action="packages">Jelajahi Paket</button></div>
         <div class="section-heading"><h2>Pilih kategori</h2></div>
         <div class="category-grid">${categories.map(value => `<button class="quick-chip" data-filter="${esc(value)}">${esc(value)}</button>`).join("")}</div>
@@ -879,7 +880,7 @@
     }
     function renderPackages() {
       return `${backButton("Paket wisata")}<section class="page">
-        ${state.usingSamplePackages ? `<div class="notice">Paket yang tampil adalah data contoh. Server API belum menyediakan paket aktif.</div>` : ""}
+        ${state.usingSamplePackages ? `<div class="notice">${state.apiCatalogError ? `Data katalog belum dapat dimuat: ${esc(state.apiCatalogError)}` : "Paket yang tampil adalah data contoh. Server API belum menyediakan paket aktif."}</div>` : ""}
         <div class="package-filters"><div class="field"><input id="package-search" type="search" aria-label="Cari nama paket" placeholder="Cari nama paket..." value="${esc(state.search || "")}"></div><button class="btn outline" data-action="filter">Filter</button></div>
         <div class="package-count" id="package-count"></div>
         <div class="package-list" id="all-packages"></div></section>`;
@@ -1298,6 +1299,9 @@
           state.minPrice = "";
           state.maxPrice = "";
           navigate("packages");
+          if (window.NativeAuth && typeof window.NativeAuth.postMessage === "function") {
+            window.NativeAuth.postMessage(JSON.stringify({ action: "load_catalog" }));
+          }
           break;
         case "filter": navigate("filter"); break;
         case "apply-filter":
