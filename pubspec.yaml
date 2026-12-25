@@ -17,6 +17,7 @@ dependencies:
   http: ^1.2.2
   http_parser: ^4.1.2
   webview_flutter_android: ^3.16.3
+  qr: ^3.0.3
 
 dev_dependencies:
   flutter_test:

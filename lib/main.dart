@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:qr/qr.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 import 'package:webview_flutter_android/webview_flutter_android.dart';
 import 'auth/auth_controller.dart';
@@ -310,6 +311,54 @@ class _NyaahLemburPageState extends State<NyaahLemburPage> {
     );
   }
 
+  String _ticketQrSvgBase64(String value) {
+    final qrImage = QrImage(QrCode.fromData(
+      data: value,
+      errorCorrectLevel: QrErrorCorrectLevel.L,
+    ));
+    const quietZone = 4;
+    final size = qrImage.moduleCount + quietZone * 2;
+    final path = StringBuffer();
+    for (var row = 0; row < qrImage.moduleCount; row++) {
+      for (var col = 0; col < qrImage.moduleCount; col++) {
+        if (qrImage.isDark(row, col)) {
+          path.write('M${col + quietZone} ${row + quietZone}h1v1h-1z');
+        }
+      }
+    }
+    final svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 $size $size" shape-rendering="crispEdges">'
+        '<rect width="$size" height="$size" fill="white"/>'
+        '<path d="${path.toString()}" fill="black"/></svg>';
+    return base64Encode(utf8.encode(svg));
+  }
+
+  Future<void> _loadBusinessTicket(String bookingId) async {
+    var success = false;
+    var message = 'Tiket belum dapat dimuat.';
+    Map<String, dynamic>? ticket;
+    var qrSvgBase64 = '';
+    try {
+      ticket = await widget.auth.api.businessTicket(bookingId);
+      final qrValue = ticket['kode_qr'] as String? ?? '';
+      if (qrValue.isEmpty) {
+        throw const ApiException(code: 'BAD_TICKET', message: 'Kode QR tiket tidak tersedia.');
+      }
+      qrSvgBase64 = _ticketQrSvgBase64(qrValue);
+      success = true;
+      message = '';
+    } on ApiException catch (e) {
+      message = e.message;
+    } catch (_) {
+      message = 'Tiket tidak dapat dimuat dari server.';
+    }
+    if (!mounted) return;
+    await _controller.runJavaScript(
+      'window.__nativeTicketLoaded && window.__nativeTicketLoaded('
+      '${jsonEncode(bookingId)}, ${jsonEncode(success)}, ${jsonEncode(ticket)}, '
+      '${jsonEncode(qrSvgBase64)}, ${jsonEncode(message)});',
+    );
+  }
+
   Future<void> _uploadBusinessPaymentProof(Map<String, dynamic> payload) async {
     var success = false;
     var message = 'Bukti pembayaran gagal dikirim.';
@@ -417,6 +466,10 @@ class _NyaahLemburPageState extends State<NyaahLemburPage> {
       case 'load_payment_instructions':
         final bookingId = payload['booking_id'] as String? ?? '';
         if (bookingId.isNotEmpty) await _loadPaymentInstructions(bookingId);
+        return;
+      case 'load_ticket':
+        final bookingId = payload['booking_id'] as String? ?? '';
+        if (bookingId.isNotEmpty) await _loadBusinessTicket(bookingId);
         return;
       case 'upload_payment_proof':
         await _uploadBusinessPaymentProof(payload);

@@ -99,6 +99,18 @@ class ApiClient {
     return data!;
   }
 
+  /// Tiket hanya tersedia setelah pembayaran disetujui pengelola.
+  Future<Map<String, dynamic>> businessTicket(String bookingId) async {
+    _requireBusinessBase();
+    final data = await authed((access) => _send(
+          'GET',
+          '/bookings/$bookingId/ticket',
+          baseUrl: _businessBase,
+          accessToken: access,
+        ));
+    return data!;
+  }
+
   /// Unggah bukti transfer. Server akan mengubah status pesanan ke diproses.
   Future<Map<String, dynamic>> uploadBusinessPaymentProof({
     required String bookingId,

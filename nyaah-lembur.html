@@ -321,6 +321,7 @@
       text-align: left; background: white; cursor: pointer;
     }
     .method.selected { border: 2px solid var(--ink); background: #fcfce9; padding: 9px 11px; }
+    .method:disabled { opacity: .55; background: #f5f5f2; cursor: not-allowed; }
     .method-icon { width: 34px; height: 34px; display: grid; place-items: center; background: var(--soft); font-size: 15px; font-weight: 800; }
     .method-text { flex: 1; }
     .method-text strong { display: block; font-size: 12px; }
@@ -576,6 +577,8 @@
       payment: "bank",
       paymentDetails: null,
       paymentDetailsError: "",
+      ticketData: null,
+      ticketError: "",
       paymentProofReady: false,
       paymentProofMime: "",
       paymentProofFilename: "",
@@ -697,6 +700,12 @@
       }
       if (state.screen === "payment") render();
     };
+    window.__nativeTicketLoaded = (bookingId, success, ticket, qrSvgBase64, message) => {
+      if (bookingId !== state.activeOrderId) return;
+      state.ticketData = success ? { ...ticket, qr_svg_base64: qrSvgBase64 } : null;
+      state.ticketError = success ? "" : (message || "Tiket belum dapat dimuat.");
+      if (state.screen === "success") render();
+    };
     window.__nativeUserDataLoaded = (profile, home, message) => {
       if (profile) {
         state.apiProfile = profile;
@@ -742,6 +751,7 @@
         note: booking.catatan || "",
         payment: "",
         status,
+        ticketAvailable: booking.ticket_available === true,
         fromApi: true
       };
     };
@@ -772,10 +782,7 @@
       state.paymentDetails = null;
       state.paymentDetailsError = "";
       showToast(message || "Pesanan berhasil dicatat di API.");
-      navigate("payment");
-      if (window.NativeAuth && typeof window.NativeAuth.postMessage === "function") {
-        window.NativeAuth.postMessage(JSON.stringify({ action: "load_payment_instructions", booking_id: order.id }));
-      }
+      navigate("checkout");
     };
     window.__nativeProfileResult = (success, message, profile, home) => {
       if (profile) {
@@ -994,19 +1001,18 @@
         <div class="summary-line total"><span>Total bayar</span><strong>${rupiah(totalPrice())}</strong></div></div>`;
     }
     function renderCheckout() {
-      const methods = [
-        ["bank", "Transfer Bank", "Unggah bukti · verifikasi oleh admin", "B"],
-        ["qris", "QRIS", "Pindai QR · konfirmasi otomatis", "▦"],
-        ["gopay", "GoPay", "Dompet digital · konfirmasi otomatis", "G"],
-        ["ovo", "OVO", "Dompet digital · konfirmasi otomatis", "O"],
-        ["shopeepay", "ShopeePay", "Dompet digital · konfirmasi otomatis", "S"]
-      ];
+      const order = currentOrder();
+      if (!order) return `${backButton("Pilih pembayaran")}<section class="page"><div class="empty"><h3>Pesanan tidak ditemukan</h3><button class="btn" data-action="orders">Kembali ke pesanan</button></div></section>`;
       return `${backButton("Pilih pembayaran")}<section class="page">
-        <div class="summary"><h3>Ringkasan pesanan · contoh</h3><div class="summary-line"><span>Nomor pesanan</span><strong>${esc(state.orderCode || "NL-CONTOH-001")}</strong></div><div class="summary-line"><span>${state.selectedPackage.name}</span><strong></strong></div><div class="summary-line"><span>Kunjungan</span><strong>${formatDate(state.date)} · 08.00 WIB</strong></div><div class="summary-line"><span>Peserta</span><strong>${state.adults} dewasa · ${state.children} anak</strong></div></div>
+        <div class="summary"><h3>Ringkasan pesanan dari API</h3><div class="summary-line"><span>Nomor pesanan</span><strong>${esc(order.code || order.id)}</strong></div><div class="summary-line"><span>${esc(order.packageName)}</span><strong></strong></div><div class="summary-line"><span>Kunjungan</span><strong>${formatDate(order.date)}</strong></div><div class="summary-line"><span>Peserta</span><strong>${esc(order.participantText || `${order.people} orang`)}</strong></div><div class="summary-line total"><span>Total</span><strong>${rupiah(order.total)}</strong></div></div>
         <h2>Metode pembayaran</h2>
-        <div class="payment-methods" role="group" aria-label="Pilih metode pembayaran">${methods.map(item => `<button class="method ${state.payment === item[0] ? "selected" : ""}" data-payment="${item[0]}"><span class="radio"></span><span class="method-text"><strong>${item[1]}</strong><small>${item[2]}</small></span><span class="method-icon">${item[3]}</span></button>`).join("")}</div>
-        ${renderSummary()}
-        <div class="sticky-action"><button class="btn full" data-action="payment-method">Konfirmasi Metode · ${rupiah(totalPrice())}</button></div>
+        <div class="payment-methods" role="group" aria-label="Pilih metode pembayaran">
+          <button class="method selected" data-payment="bank"><span class="radio"></span><span class="method-text"><strong>Transfer Bank</strong><small>Tersedia · unggah bukti untuk diverifikasi admin</small></span><span class="method-icon">B</span></button>
+          <button class="method" type="button" disabled aria-disabled="true"><span class="radio"></span><span class="method-text"><strong>QRIS</strong><small>Belum tersedia</small></span><span class="method-icon">Q</span></button>
+          <button class="method" type="button" disabled aria-disabled="true"><span class="radio"></span><span class="method-text"><strong>Virtual Account (VA)</strong><small>Belum tersedia</small></span><span class="method-icon">VA</span></button>
+        </div>
+        <div class="notice">Saat ini backend hanya mendukung pembayaran transfer bank. QRIS dan Virtual Account belum dapat dipilih.</div>
+        <div class="sticky-action"><button class="btn full" data-action="payment-method">Lanjutkan · ${rupiah(order.total)}</button></div>
       </section>`;
     }
     function renderPayment() {
@@ -1032,44 +1038,28 @@
     }
     function renderSuccess() {
       const order = currentOrder();
-      const item = order ? packages.find(packageItem => packageItem.id === order.packageId) : state.selectedPackage;
-      const packageName = order ? order.packageName : item.name;
-      const packageDuration = item ? item.duration : "Sesuai informasi paket";
-      const packageLocation = item ? item.location : "Informasi lokasi belum tersedia";
-      const adultCount = order ? order.adults : state.adults;
-      const childCount = order ? order.children : state.children;
-      const adultPrice = item ? adultCount * item.adult : 0;
-      const childPrice = item ? childCount * item.child : 0;
-      const orderStatus = order ? order.status : "Menunggu Pembayaran";
-      const isPaid = orderStatus === "Berhasil/Selesai";
-      const paymentMethod = {
-        bank: "Transfer Bank",
-        qris: "QRIS",
-        gopay: "GoPay",
-        ovo: "OVO",
-        shopeepay: "ShopeePay"
-      }[order ? order.payment : state.payment] || "Belum dipilih";
+      const ticket = state.ticketData;
+      if (!ticket) return `${backButton("Tiket digital")}<section class="page">${state.ticketError ? `<div class="notice">${esc(state.ticketError)}</div><button class="btn full" data-action="retry-ticket">Coba muat tiket lagi</button>` : `<div class="empty"><h3>Memuat tiket…</h3><p>Tiket sedang diminta dari API.</p></div>`}</section>`;
+      const meetingPoint = ticket.meeting_point;
+      const participants = (ticket.peserta || []).map(item => `${Number(item.jumlah || 0)} ${item.tipe_peserta}`).join(" · ");
+      const checkedIn = Boolean(ticket.digunakan_at);
       return `${backButton("Tiket & konfirmasi")}<section class="page">
-        <div class="notice" style="background:var(--lime);border:0"><strong>${isPaid ? "Pembayaran Berhasil · contoh" : "Status Pesanan · contoh"}</strong><br>${isPaid ? "Pembayaran terverifikasi. Tiket digital Anda sudah terbit." : `Pesanan Anda berstatus ${esc(orderStatus)}. Tiket tersedia setelah pembayaran terverifikasi.`}</div>
-        <div class="ticket"><div class="eyebrow center">TIKET DIGITAL · CONTOH</div><div class="ticket-code">${esc((order && order.id) || state.orderCode || "NL-CONTOH-001")}</div>
-          <img class="qr-image" src="assets/ticket-qr-example.png" alt="Kode QR tiket contoh, bukan tiket valid"><p class="helper-note center">Pada aplikasi nyata, tunjukkan tiket kepada petugas saat kedatangan.</p>
+        <div class="notice" style="background:var(--lime);border:0"><strong>${checkedIn ? "Tiket sudah digunakan" : "Tiket digital aktif"}</strong><br>${checkedIn ? `Dipindai pada ${esc(ticket.digunakan_at)}` : "Tunjukkan QR ini kepada pengelola saat check-in."}</div>
+        <div class="ticket"><div class="eyebrow center">TIKET DIGITAL</div><div class="ticket-code">${esc(ticket.kode_pesanan || order?.code || "")}</div>
+          <img class="qr-image" src="data:image/svg+xml;base64,${ticket.qr_svg_base64}" alt="QR tiket Nyaah Lembur"><p class="helper-note center">QR tiket dari backend. Pengelola dapat memindainya lewat halaman Scan tiket atau mengetik kode di sana.</p>
         </div>
-        <div class="form-card"><h3>Rincian reservasi ·</h3>
-          <div class="info-line"><span>Paket</span><strong>${esc(packageName)}</strong></div><div class="info-line"><span>Pemesan</span><strong>${esc(order ? order.name : state.name)}</strong></div>
-          <div class="info-line"><span>No. WhatsApp</span><strong>${esc(order ? order.phone : state.phone)}</strong></div>
-          <div class="info-line"><span>Tanggal kunjungan</span><strong>${formatDate(order ? order.date : state.date)}</strong></div>
-          <div class="info-line"><span>Durasi</span><strong>${esc(packageDuration)}</strong></div><div class="info-line"><span>Lokasi</span><strong>${esc(packageLocation)}</strong></div>
-          <div class="info-line"><span>Peserta</span><strong>${adultCount} dewasa · ${childCount} anak</strong></div>
-          <div class="summary-line"><span>${adultCount} dewasa × ${rupiah(item ? item.adult : 0)}</span><strong>${rupiah(adultPrice)}</strong></div>
-          <div class="summary-line"><span>${childCount} anak × ${rupiah(item ? item.child : 0)}</span><strong>${rupiah(childPrice)}</strong></div>
-          <div class="info-line"><span>Metode pembayaran</span><strong>${paymentMethod}</strong></div>
-          <div class="info-line"><span>Status pembayaran</span><strong>${esc(orderStatus)}</strong></div>
-          <div class="summary-line total"><span>${isPaid ? "Total dibayar" : "Total reservasi"}</span><strong>${rupiah(order ? order.total : totalPrice())}</strong></div>
-          ${order && order.note ? `<div class="info-line"><span>Catatan</span><strong>${esc(order.note)}</strong></div>` : ""}
+        <div class="form-card"><h3>Rincian kunjungan</h3>
+          <div class="info-line"><span>Paket</span><strong>${esc(ticket.nama_paket || order?.packageName || "Paket wisata")}</strong></div>
+          <div class="info-line"><span>Pemesan</span><strong>${esc(ticket.nama_pemesan || order?.name || "—")}</strong></div>
+          <div class="info-line"><span>Tanggal kunjungan</span><strong>${formatDate(ticket.tanggal_kunjungan)}</strong></div>
+          <div class="info-line"><span>Waktu mulai</span><strong>${esc(ticket.waktu_mulai || "Sesuai konfirmasi pengelola")}</strong></div>
+          <div class="info-line"><span>Peserta</span><strong>${esc(participants || `${ticket.total_peserta || 0} orang`)}</strong></div>
+          <div class="info-line"><span>Total dibayar</span><strong>${rupiah(Number(ticket.total_dibayar || 0))}</strong></div>
+          <div class="info-line"><span>Titik kumpul</span><strong>${esc(meetingPoint?.nama || "Akan dikonfirmasi pengelola")}</strong></div>
+          ${meetingPoint?.alamat ? `<div class="info-line"><span>Alamat</span><strong>${esc(meetingPoint.alamat)}</strong></div>` : ""}
+          ${meetingPoint?.keterangan ? `<p class="helper-note">${esc(meetingPoint.keterangan)}</p>` : ""}
         </div>
-        <div class="form-card"><h3>Titik kumpul Nyaah Lembur</h3><p class="lede">Desa Wisata Purwabakti, Pamijahan. Lokasi tepat akan dikonfirmasi oleh admin; alamat belum tersedia.</p><button class="btn outline full" data-action="meeting-point">Lihat Titik Kumpul</button></div>
-        <button class="btn full" data-action="contact-help">Hubungi Admin</button>
-        <button class="btn outline full" data-action="orders" style="margin-top:8px">Lihat Pesanan Saya</button>
+        <button class="btn outline full" data-action="orders">Kembali ke Pesanan Saya</button>
       </section>`;
     }
     function renderOrders() {
@@ -1089,6 +1079,7 @@
           <p class="lede">${formatDate(order.date)} · ${esc(item?.schedule?.[0]?.split("·")[0]?.trim() || "Waktu sesuai konfirmasi API")}</p>
           <p class="helper-note">${esc(order.participantText || `${order.adults} dewasa + ${order.children} anak`)} · ${rupiah(order.total)}</p>
           <button class="btn outline full" data-order="${esc(order.id)}" data-order-action="view" style="margin-top:8px">Lihat Rincian Pesanan</button>
+          ${order.ticketAvailable ? `<button class="btn full" data-order="${esc(order.id)}" data-order-action="ticket" style="margin-top:8px">Lihat Tiket</button>` : ""}
         </article>`;
       };
       return `${screenHeader("Pesanan Saya")}<section class="page">
@@ -1116,7 +1107,8 @@
         <div class="progress"><span class="dot done">✓</span><span class="progress-track"></span><span class="dot done">✓</span><span class="progress-track"></span><span class="dot ${order.status === "Berhasil/Selesai" ? "done" : ""}">${order.status === "Berhasil/Selesai" ? "✓" : "3"}</span></div><div class="order-meta"><span>Dipesan</span><span>Pembayaran</span><span>Konfirmasi</span></div></div>
         <div class="summary"><h3>Ringkasan perjalanan</h3><div class="info-line"><span>Paket</span><strong>${esc(order.packageName)}</strong></div><div class="info-line"><span>Kategori</span><strong>${esc(item ? item.category : "—")}</strong></div><div class="info-line"><span>Tanggal kunjungan</span><strong>${formatDate(order.date)}</strong></div><div class="info-line"><span>Durasi</span><strong>${esc(item ? item.duration : "—")}</strong></div><div class="info-line"><span>Lokasi</span><strong>${esc(item ? item.location : "—")}</strong></div><div class="info-line"><span>Peserta</span><strong>${esc(order.participantText || `${order.adults} dewasa · ${order.children} anak`)} (${order.people} orang)</strong></div><div class="info-line"><span>Nama pemesan</span><strong>${esc(order.name)}</strong></div><div class="info-line"><span>No. WhatsApp</span><strong>${esc(order.phone)}</strong></div><div class="info-line"><span>Metode pembayaran</span><strong>${paymentMethod}</strong></div>${order.note ? `<div class="info-line"><span>Catatan</span><strong>${esc(order.note)}</strong></div>` : ""}<div class="summary-line total"><span>Total reservasi dari API</span><strong>${rupiah(order.total)}</strong></div></div>
         <div class="notice">Status pesanan dibaca dari API. Pembayaran yang tersedia adalah transfer bank dan perlu diverifikasi admin.</div>
-        ${order.status === "Menunggu Pembayaran" && order.fromApi ? `<button class="btn full" data-order="${esc(order.id)}" data-order-action="pay">Lihat instruksi transfer</button>` : ""}
+        ${order.status === "Menunggu Pembayaran" && order.fromApi ? `<button class="btn full" data-order="${esc(order.id)}" data-order-action="pay">Pilih metode pembayaran</button>` : ""}
+        ${order.ticketAvailable ? `<button class="btn full" data-order="${esc(order.id)}" data-order-action="ticket">Lihat tiket digital</button>` : ""}
         <button class="btn outline full" data-action="home">Kembali ke beranda</button>
       </section>`;
     }
@@ -1310,11 +1302,16 @@
           state.payment = order.payment;
           state.paymentUploaded = order.status === "Menunggu Verifikasi";
         }
+        if (orderEl.dataset.orderAction === "ticket" && order.ticketAvailable) {
+          state.ticketData = null;
+          state.ticketError = "";
+          navigate("success");
+          window.NativeAuth.postMessage(JSON.stringify({ action: "load_ticket", booking_id: order.id }));
+          return;
+        }
         if (orderEl.dataset.orderAction === "pay" && order.status === "Menunggu Pembayaran") {
-          state.paymentDetails = null;
-          state.paymentDetailsError = "";
-          navigate("payment");
-          window.NativeAuth.postMessage(JSON.stringify({ action: "load_payment_instructions", booking_id: order.id }));
+          state.payment = "bank";
+          navigate("checkout");
           return;
         }
         navigate("order-detail");
@@ -1403,8 +1400,8 @@
             filter: "packages",
             detail: "packages",
             booking: "detail",
-            checkout: "booking",
-            payment: "booking",
+            checkout: "orders",
+            payment: "checkout",
             success: "orders",
             orders: "home",
             "order-detail": "orders",
@@ -1467,7 +1464,13 @@
             idempotency_key: state.bookingIdempotencyKey
           }));
           break;
-        case "payment-method": navigate("payment"); startTimer(); break;
+        case "payment-method":
+          if (!state.activeOrderId) { showToast("Pesanan tidak ditemukan."); break; }
+          state.paymentDetails = null;
+          state.paymentDetailsError = "";
+          navigate("payment");
+          window.NativeAuth.postMessage(JSON.stringify({ action: "load_payment_instructions", booking_id: state.activeOrderId }));
+          break;
         case "retry-payment-instructions":
           state.paymentDetailsError = "";
           render();
@@ -1487,6 +1490,11 @@
             mime: state.paymentProofMime,
             idempotency_key: state.paymentProofIdempotencyKey
           }));
+          break;
+        case "retry-ticket":
+          state.ticketError = "";
+          render();
+          if (state.activeOrderId) window.NativeAuth.postMessage(JSON.stringify({ action: "load_ticket", booking_id: state.activeOrderId }));
           break;
         case "upload-payment":
           if (!state.paymentFile) {
@@ -1530,7 +1538,9 @@
           showToast("Anda telah keluar.");
           navigate("welcome");
           break;
-        case "ticket": navigate("success"); break;
+        case "ticket":
+          showToast("Tiket akan muncul setelah pembayaran disetujui pengelola.");
+          break;
         case "meeting-point": showToast("Lokasi titik kumpul akan dikonfirmasi oleh admin."); break;
         case "copy": break;
       }
@@ -1659,5 +1669,148 @@
     }
     render();
   </script>
+<script>
+// Alur Homestay (simulasi, belum terhubung ke API).
+// Pasang SETELAH <script> utama di nyaah-lembur.html.
+(() => {
+  const HS_PRICE = { Standard: 350000, Deluxe: 500000 }; // isi tarif per kamar per malam, mis. 250000
+
+  const style = document.createElement("style");
+  style.textContent = `
+    .hs-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:8px 0}
+    .hs-box{border:1px solid var(--line);background:#fff;padding:12px;text-align:left;cursor:pointer;font-size:11px}
+    .hs-box strong{display:block;font-size:14px;margin:3px 0}
+    .hs-box.on{border:2px solid var(--ink);padding:11px}
+    .hs-cal{display:grid;grid-template-columns:repeat(7,1fr);gap:3px;text-align:center;font-size:12px}
+    .hs-cal button{border:0;min-height:40px;background:var(--soft);cursor:pointer}
+    .hs-cal button:disabled{background:none;color:#b5b6ae;cursor:default}
+    .hs-cal button.on{background:var(--lime);font-weight:800}
+    .hs-box{position:relative}
+    .hs-box.on{border:1px solid var(--line);padding:12px}
+    .hs-box.on:after{content:"";position:absolute;top:12px;right:12px;width:9px;height:9px;border-radius:50%;background:var(--lime);border:1px solid var(--ink)}
+    .hs-ok{background:#f7f7dc;border:1px solid var(--line);padding:12px;margin:14px 0;font-size:11px;line-height:1.5}
+    .hs-bottom{position:sticky;bottom:64px;background:#fff;padding:10px 0;border-top:1px solid var(--line)}
+    .hs-bottom .btn.full:not(.outline){color:var(--ink)}
+    .hs-bottom .btn+.btn{margin-top:8px}`;
+  document.head.appendChild(style);
+
+  const isoDate = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  const addDays = (iso, n) => { const d = new Date(`${iso}T00:00:00`); d.setDate(d.getDate() + n); return isoDate(d); };
+  const hs = { room: "Standard", in: addDays(localToday(), 1), out: addDays(localToday(), 3), rooms: 1, guests: 2, pick: "in", draft: {}, month: "" };
+  const isHomestay = item => Boolean(item) && /homestay/i.test(`${item.category} ${item.name}`);
+  const nights = () => Math.round((new Date(`${hs.out}T00:00:00`) - new Date(`${hs.in}T00:00:00`)) / 86400000);
+  const rate = room => HS_PRICE[room] == null ? "Rp…" : rupiah(HS_PRICE[room]);
+  const total = () => HS_PRICE[hs.room] == null ? "Rp…" : rupiah(HS_PRICE[hs.room] * hs.rooms * nights());
+
+  const header = title => `<header class="screen-header"><button data-hs="back" aria-label="Kembali">‹</button><h1>${title}</h1></header>`;
+  const line = (a, b) => `<div class="info-line"><span>${a}</span><strong>${b}</strong></div>`;
+  const dateBox = (key, label, value, on) => `<button class="hs-box ${on ? "on" : ""}" data-hs="date" data-v="${key}">${label}<strong>${value ? formatDate(value) : "Pilih tanggal"}</strong>Pukul ${key === "in" ? "14.00" : "12.00"}</button>`;
+  const step = (key, label, note) => `<div class="quantity"><div><strong>${label}</strong><small>${note}</small></div><div class="stepper"><button data-hs="${key}" data-v="-1" aria-label="Kurangi ${label}">−</button><output>${hs[key]}</output><button data-hs="${key}" data-v="1" aria-label="Tambah ${label}">+</button></div></div>`;
+  const formula = `<p class="helper-note">Tarif per kamar per malam × jumlah kamar × jumlah malam</p>`;
+  const priceBox = full => `<div class="summary"><h3>Rincian harga</h3>${full ? line("Tipe kamar", hs.room) : ""}${line("Harga per malam", `${rate(hs.room)} / kamar / malam`)}${full ? line("Jumlah kamar", hs.rooms) + line("Jumlah malam", `${nights()} malam`) : formula}<div class="summary-line total"><span>Total</span><strong>${total()}</strong></div>${full ? formula : ""}</div>`;
+
+  const screens = {
+    "hs-loading": () => `${header("Pemesanan Homestay")}<section class="page"><div class="form-card"><h3>Memuat ketersediaan</h3><p class="lede">Sedang memeriksa kamar untuk tanggal dan jumlah kamar yang dipilih.</p></div></section>`,
+    "hs-form": () => `${header("Pemesanan Homestay")}<section class="page">
+      <h2>Live-in Homestay</h2><p class="lede">${village}</p>
+      <h3 style="margin-top:16px">Tipe kamar</h3>
+      <div class="hs-grid">${Object.keys(HS_PRICE).map(r => `<button class="hs-box ${hs.room === r ? "on" : ""}" data-hs="room" data-v="${r}"><strong>${r}</strong>${rate(r)} / kamar / malam</button>`).join("")}</div>
+      <p class="helper-note">Tarif berbeda untuk setiap tipe kamar.</p>
+      <h3 style="margin-top:16px">Tanggal menginap</h3>
+      <div class="hs-grid">${dateBox("in", "Check-in", hs.in)}${dateBox("out", "Check-out", hs.out)}</div>
+      <p class="helper-note">${nights()} malam</p>
+      <div class="form-card">${step("rooms", "Jumlah kamar", "")}${step("guests", "Jumlah tamu", "Tidak memengaruhi harga")}</div>
+      <div class="hs-ok"><strong>✓ Kamar tersedia</strong><br>Untuk tipe, tanggal, dan jumlah kamar yang dipilih.</div>
+      ${priceBox(true)}
+      <div class="hs-bottom"><button class="btn full" data-hs="go" data-v="hs-summary">Lanjutkan Pemesanan</button></div></section>`,
+    "hs-dates": () => {
+      const d = hs.draft, [y, m] = hs.month.split("-").map(Number);
+      const min = hs.pick === "in" ? localToday() : addDays(d.in, 1);
+      let cells = ["Sen", "Sel", "Rab", "Kam", "Jum", "Sab", "Min"].map(x => `<span>${x}</span>`).join("")
+        + "<span></span>".repeat((new Date(y, m - 1, 1).getDay() + 6) % 7);
+      for (let i = 1; i <= new Date(y, m, 0).getDate(); i++) {
+        const iso = `${hs.month}-${String(i).padStart(2, "0")}`;
+        cells += `<button data-hs="day" data-v="${iso}" class="${iso === d.in || iso === d.out ? "on" : ""}" ${iso < min ? "disabled" : ""}>${i}</button>`;
+      }
+      const title = new Intl.DateTimeFormat("id-ID", { month: "long", year: "numeric" }).format(new Date(y, m - 1, 1));
+      return `${header("Tanggal menginap")}<section class="page">
+        <h2>Pilih tanggal menginap</h2>
+        <div class="hs-grid">${dateBox("in", "Check-in", d.in, hs.pick === "in")}${dateBox("out", "Check-out", d.out, hs.pick === "out")}</div>
+        <div class="section-heading"><button class="copy-btn" data-hs="month" data-v="-1" aria-label="Bulan sebelumnya">‹</button><strong>${title}</strong><button class="copy-btn" data-hs="month" data-v="1" aria-label="Bulan berikutnya">›</button></div>
+        <div class="hs-cal">${cells}</div>
+        <p class="helper-note">Pilih check-in, lalu pilih check-out.</p>
+        <div class="hs-bottom"><button class="btn full" data-hs="save" ${d.out ? "" : "disabled"}>Simpan tanggal</button></div></section>`;
+    },
+    "hs-summary": () => `${header("Ringkasan pemesanan")}<section class="page">
+      <h2>Live-in Homestay</h2><p class="lede">Periksa detail menginap sebelum mengonfirmasi pesanan.</p>
+      <div class="form-card"><h3>Detail menginap</h3>${line("Tipe kamar", hs.room)}${line("Check-in", `${formatDate(hs.in)}, 14.00`)}${line("Check-out", `${formatDate(hs.out)}, 12.00`)}${line("Jumlah malam", `${nights()} malam`)}${line("Jumlah kamar", hs.rooms)}${line("Jumlah tamu", hs.guests)}</div>
+      ${priceBox(false)}
+      <div class="hs-bottom"><button class="btn full" data-hs="go" data-v="hs-done">Konfirmasi Pemesanan</button><button class="btn outline full" data-hs="back">Ubah Pemesanan</button></div></section>`,
+    "hs-done": () => `${header("Konfirmasi Homestay")}<section class="page"><div class="hs-ok"><h2>✓ Pemesanan dikonfirmasi</h2>Ini adalah simulasi. Tidak ada pesanan yang dikirim.</div><div class="hs-bottom"><button class="btn full" data-action="packages">Kembali ke Paket Wisata</button></div></section>`
+  };
+
+  const originalRender = render;
+  render = function () {
+    if (screens[state.screen]) {
+      app.innerHTML = screens[state.screen]();
+      document.querySelector(".bottom-nav").hidden = false;
+      document.querySelectorAll("[data-nav]").forEach(b => b.classList.toggle("active", b.dataset.nav === "packages"));
+      window.scrollTo(0, 0);
+      return;
+    }
+    originalRender();
+    // Homestay tetap bisa dibuka walau paketnya masih data contoh
+    if (state.screen === "detail" && isHomestay(state.selectedPackage)) {
+      const button = app.querySelector('[data-action="booking"]');
+      if (button) button.disabled = false;
+      app.querySelectorAll(".form-card h3").forEach(h => { if (h.textContent.trim() === "Harga peserta") h.textContent = "Harga homestay"; });
+      const card = [...app.querySelectorAll(".form-card")].find(c => c.querySelector("h3")?.textContent === "Harga homestay");
+      if (card) card.innerHTML = `<h3>Harga homestay</h3>${Object.keys(HS_PRICE).map(room => line(room, `${rate(room)} / kamar / malam`)).join("")}`;
+      const bottom = app.querySelectorAll(".detail-bottom .info-line strong");
+      if (bottom.length === 2) { bottom[0].textContent = "Mulai / kamar / malam"; bottom[1].textContent = rate("Standard"); }
+    }
+  };
+
+  // Cegat tombol "Pesan Sekarang" khusus homestay
+  document.addEventListener("click", event => {
+    if (!event.target.closest('[data-action="booking"]') || !isHomestay(state.selectedPackage)) return;
+    event.stopPropagation();
+    navigate("hs-loading");
+    setTimeout(() => { if (state.screen === "hs-loading") navigate("hs-form"); }, 1000);
+  }, true);
+
+  app.addEventListener("click", event => {
+    const el = event.target.closest("[data-hs]");
+    if (!el) return;
+    const act = el.dataset.hs, v = el.dataset.v, y = window.scrollY;
+    if (act === "go") return navigate(v);
+    if (act === "back") return navigate({ "hs-loading": "detail", "hs-form": "detail", "hs-dates": "hs-form", "hs-summary": "hs-form", "hs-done": "packages" }[state.screen]);
+    if (act === "room") hs.room = v;
+    if (act === "rooms" || act === "guests") hs[act] = Math.max(1, hs[act] + Number(v));
+    if (act === "date") {
+      hs.pick = v;
+      if (state.screen !== "hs-dates") {
+        hs.draft = { in: hs.in, out: hs.out };
+        hs.month = hs[v].slice(0, 7);
+        return navigate("hs-dates");
+      }
+    }
+    if (act === "month") {
+      const [yy, mm] = hs.month.split("-").map(Number);
+      hs.month = isoDate(new Date(yy, mm - 1 + Number(v), 1)).slice(0, 7);
+    }
+    if (act === "day") {
+      if (hs.pick === "in") {
+        hs.draft.in = v;
+        if (hs.draft.out && hs.draft.out <= v) hs.draft.out = "";
+        hs.pick = "out";
+      } else hs.draft.out = v;
+    }
+    if (act === "save") { hs.in = hs.draft.in; hs.out = hs.draft.out; return navigate("hs-form"); }
+    render();
+    window.scrollTo(0, y);
+  });
+})();
+</script>
 </body>
 </html>
